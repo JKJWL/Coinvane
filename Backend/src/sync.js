@@ -129,6 +129,17 @@ export async function syncTransactions(userId, itemId, accessToken) {
     let finalIsTransfer = plaidIsTransfer ? 1 : 0;
     if (rule?.forced === "transfer")               finalIsTransfer = 1;
     else if (rule?.forced === "income" || rule?.forced === "expense") finalIsTransfer = 0;
+    // Plaid returns `amount` positive for outflows and negative for
+    // inflows; we store the opposite convention (positive = income).
+    // When the user has stamped forced_type=income/expense on this
+    // merchant, that override also needs to force the SIGN — otherwise
+    // every future Plaid sync will insert with Plaid's original sign
+    // and the user's "Mark as Income" rule looks like it didn't save.
+    // Fixed amount is used both in the initial INSERT and in the
+    // ON DUPLICATE KEY UPDATE path (via VALUES(amount)).
+    let finalAmount = -t.amount;
+    if (rule?.forced === "income")  finalAmount = Math.abs(finalAmount);
+    if (rule?.forced === "expense") finalAmount = -Math.abs(finalAmount);
     if (t.pending) pendingAdded++; else postedAdded++;
 
     // ── Adopt a scheduled row if the incoming txn matches one ──
@@ -141,7 +152,7 @@ export async function syncTransactions(userId, itemId, accessToken) {
     // the closest by date, then by lowest id (deterministic).
     if (accId) {
       const adoptedId = await tryAdoptScheduled(
-        userId, accId, -t.amount, t.date, t.transaction_id,
+        userId, accId, finalAmount, t.date, t.transaction_id,
         merchant, finalCat, t.pending ? 1 : 0, finalIsTransfer
       );
       if (adoptedId) {
@@ -152,7 +163,7 @@ export async function syncTransactions(userId, itemId, accessToken) {
         if (!finalIsTransfer) {
           try {
             await maybePushForInlineEvent(userId, {
-              amount: -t.amount, merchant, date: t.date,
+              amount: finalAmount, merchant, date: t.date,
             });
           } catch { /* silent */ }
         }
@@ -167,7 +178,7 @@ export async function syncTransactions(userId, itemId, accessToken) {
       //    the same swipe would appear twice on the register (once
       //    from the .cvn, once from the fresh Plaid sync).
       const adoptedImportedId = await tryAdoptManual(
-        userId, accId, -t.amount, t.date, t.transaction_id,
+        userId, accId, finalAmount, t.date, t.transaction_id,
         merchant, finalCat, t.pending ? 1 : 0, finalIsTransfer
       );
       if (adoptedImportedId) {
@@ -188,7 +199,7 @@ export async function syncTransactions(userId, itemId, accessToken) {
                                 pending = VALUES(pending),
                                 is_transfer = GREATEST(is_transfer, VALUES(is_transfer))`,
       [userId, accId, t.transaction_id, t.date,
-       merchant, finalCat, -t.amount, t.pending ? 1 : 0, finalIsTransfer]
+       merchant, finalCat, finalAmount, t.pending ? 1 : 0, finalIsTransfer]
     );
     // The ON DUPLICATE clause uses GREATEST(is_transfer, VALUES) as a
     // hedge against Plaid dropping the transfer flag on modifications
@@ -215,7 +226,7 @@ export async function syncTransactions(userId, itemId, accessToken) {
     if (!finalIsTransfer && newPlaidIds.has(t.transaction_id)) {
       try {
         await maybePushForInlineEvent(userId, {
-          amount:   -t.amount,
+          amount:   finalAmount,
           merchant,
           date:     t.date,
         });

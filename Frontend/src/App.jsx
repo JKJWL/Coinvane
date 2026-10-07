@@ -12852,12 +12852,12 @@ function LockScreen({ theme, darkMode, onUnlocked, onLogout, userEmail }) {
 }
 
 // ── Admin broadcast banner (D4) ────────────────────────────────────────────
-// Desktop-only yellow slip pinned below the top header. Fetches active
-// broadcasts on mount and every 5 minutes (cheap read, keeps a maintenance
-// notice fresh without needing a page reload). Per-user dismiss is stored
-// in localStorage as a set of ids — deliberately not persisted server-side
-// because it's ephemeral UI state and a device swap re-showing an active
-// broadcast is fine.
+// Yellow / amber / rose slip pinned below the top header on BOTH desktop
+// and mobile. Fetches active broadcasts on mount and every 5 minutes
+// (cheap read, keeps a maintenance notice fresh without needing a page
+// reload). Per-user dismiss is stored in localStorage as a set of ids —
+// deliberately not persisted server-side because it's ephemeral UI state
+// and a device swap re-showing an active broadcast is fine.
 const BROADCAST_DISMISS_KEY = "coinvane_dismissed_broadcasts";
 function readDismissed() {
   try {
@@ -12910,7 +12910,7 @@ function BroadcastBanner({ theme, darkMode }) {
       : { bg: "bg-sky-50 border-sky-300", text: "text-sky-900", icon: "text-sky-600" };
   };
   return (
-    <div className="hidden lg:block">
+    <div>
       {visible.map(b => {
         const s = stylesForSeverity(b.severity);
         const Icon = b.severity === "critical" ? AlertCircle
@@ -13209,8 +13209,9 @@ function Shell({ user, onLogout, refreshUser }) {
         </div>
       </div>
 
-      {/* Admin broadcast banner — desktop only, sits below the header
-          and above all content. Renders nothing when no active broadcasts. */}
+      {/* Admin broadcast banner — sits below the top header on both
+          desktop and mobile, above all content and above the mobile
+          large-title. Renders nothing when no active broadcasts. */}
       <BroadcastBanner theme={theme} darkMode={darkMode} />
 
       {/* ── Mobile large iOS-style title (scrolls with content) ── */}
