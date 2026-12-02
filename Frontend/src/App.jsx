@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
-import { motion, AnimatePresence, Reorder, LayoutGroup, animate as framerAnimate } from "framer-motion";
+import { motion, AnimatePresence, Reorder, LayoutGroup } from "framer-motion";
 import {
   Home, Receipt, PieChart as PieChartIcon, Target, TrendingUp, FileText,
   Settings, Bell, Search, X, RefreshCw, LogOut, Users,
   Wallet, CreditCard, Building2, DollarSign, ArrowUpRight,
-  Repeat, Utensils, Car, ShoppingBag, Heart, Briefcase, Coffee,
-  Film, Zap, GraduationCap, Gift, Music, Book, Plane,
-  ChevronDown, Check, Trash2, Shield, AlertCircle, AlertTriangle,
-  Pin, Calendar, Link2, Mail, CheckCircle2, Plus, Info,
-  Pencil, GripVertical, Sparkles, TrendingDown,
-  Lock, Unlock, ChevronRight,
+  Repeat, Car, Briefcase,
+  ChevronDown, Check, Trash2, Shield, AlertCircle,
+  Pin, Calendar, Link2, Mail, CheckCircle2, Plus,
+  Pencil, Sparkles, TrendingDown,
+  Lock, ChevronRight,
   Image as ImageIcon, Split, Upload, Printer,
 } from "lucide-react";
 import {
@@ -24,464 +23,78 @@ import { DataProvider, useData } from "./context/DateContext.jsx";
 import { api, setToken, setContextUserId, getContextUserId } from "./api/client.js";
 import { enablePush, disablePush, resurrectPushIfEnabled, pushSupported, isIosSafariNotInstalled } from "./push.js";
 import { enrollBiometric, unlockBiometric, webauthnSupported, biometricMethodName } from "./webauthn.js";
+// Pure formatters extracted to utils/format.js — behavior identical,
+// imports kept named so call sites don't change.
+import {
+  fmtCurrency, fmtShort, fmt, stripDedupMarker, kpiRangeToDates,
+  getBudgetPeriods, fmtPeriodLabel, fmtCadence, daysBetween,
+} from "./utils/format.js";
+// Theme palettes (light + dark Tailwind class bags) and the category
+// icon + color maps, both extracted verbatim. Icon map imports its
+// own Lucide icons so App.jsx can drop the ones it only needed for
+// that object.
+import { LIGHT, DARK } from "./theme.js";
+import { CAT_ICONS, CAT_COLORS } from "./constants/categories.js";
+// Five stateless row-adornment pills (Pending / Transfer / Scheduled /
+// AutomationError) + the receipt-attached marker icon. All return null
+// when their primary flag is falsy so call sites stay un-guarded.
+import {
+  PendingPill, TransferPill, ScheduledPill,
+  ReceiptMarker, AutomationErrorPill,
+} from "./components/pills.jsx";
+// Low-level UI primitives — pure, context-free, reused across every
+// tab. KpiCard depends on AnimatedNumber internally so both ship from
+// the same file.
+import {
+  AnimatedNumber, ProgressBar, IconButton, KpiCard, Toggle,
+} from "./components/primitives.jsx";
+// Sheet + useIsDesktop — the dual mobile/desktop drawer-or-modal.
+// Load-bearing framer-motion patterns preserved per CLAUDE.md.
+import { Sheet, useIsDesktop } from "./components/Sheet.jsx";
+import { AssetsPanel, AssetFormSheet, AssetDamageSheet, ASSET_KINDS } from "./features/assets.jsx";
+// Budgets feature — BudgetsTab + every subcomponent it uses (IncomeTracker,
+// CreditTracker, ZeroBudgetSummary, SuggestionChips, BudgetHistoryDropdown,
+// BudgetCard). Reorder.Group load-bearing patterns preserved.
+import { BudgetsTab } from "./features/budgets.jsx";
+// Chrome / navigation components — top-right notifications bell,
+// overflow-tabs MoreMenu, desktop sidebar account groups, KPI card
+// period-chip row. All extracted to components/nav.jsx.
+import {
+  NotificationsBell, MoreMenu, SidebarGroup, KpiPeriodChips,
+} from "./components/nav.jsx";
+// Global overlays: toast system (Provider + hook) and ConfirmDialog.
+// ToastProvider has to wrap the authed tree in App() so every
+// descendant useToast() gets the push function (already the case).
+import {
+  ToastProvider, useToast, ConfirmDialog,
+} from "./components/overlays.jsx";
+// Top-level screens + header-adornment components (lock screen,
+// broadcast banner, context dropdown, Microsoft redirect handler,
+// logout + joint-invite landing pages). Two biometric-lock helpers
+// are re-exported from the same file because Shell's
+// visibility-change effect uses them to decide whether to re-lock.
+import {
+  LockScreen, BroadcastBanner, JointInviteScreen, JointContextDropdown,
+  MsRedirectScreen, LogoutScreen,
+  BIOMETRIC_IDLE_LOCK_MIN, readUnlockedAt,
+} from "./screens.jsx";
 
-// ─── Formatters ───────────────────────────────────────────────────────────────
-function fmtCurrency(n, currency = "USD") {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency", currency, minimumFractionDigits: 2,
-  }).format(Number(n || 0));
-}
-function fmtShort(n) {
-  n = Number(n || 0);
-  const abs = Math.abs(n);
-  const sign = n < 0 ? "-" : "";
-  if (abs >= 1000000) return `${sign}$${(abs / 1000000).toFixed(1)}M`;
-  if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(1)}k`;
-  return `${sign}$${abs.toFixed(0)}`;
-}
-const fmt = fmtCurrency;
+// ToastProvider + useToast + ConfirmDialog all live in
+// components/overlays.jsx. Behavior bit-identical. ToastProvider must
+// still wrap the whole authed tree in App() (which it already does)
+// so every descendant's useToast() call returns the push function.
 
-// ─── Themes ───────────────────────────────────────────────────────────────────
-const LIGHT = {
-  bg: "bg-slate-50", surface: "bg-white", surfaceAlt: "bg-slate-50",
-  border: "border-slate-200", text: "text-slate-900",
-  textMuted: "text-slate-600", textSubtle: "text-slate-500",
-  hover: "hover:bg-slate-100", inputBg: "bg-white",
-  chartAxis: "#94a3b8", tooltipBg: "#ffffff", tooltipBorder: "#e2e8f0",
-  divide: "divide-slate-100",
-};
-const DARK = {
-  bg: "bg-slate-950", surface: "bg-slate-900", surfaceAlt: "bg-slate-800",
-  border: "border-slate-800", text: "text-slate-100",
-  textMuted: "text-slate-400", textSubtle: "text-slate-500",
-  hover: "hover:bg-slate-800", inputBg: "bg-slate-800",
-  chartAxis: "#64748b", tooltipBg: "#1e293b", tooltipBorder: "#334155",
-  divide: "divide-slate-800",
-};
+// Pills + ReceiptMarker extracted to components/pills.jsx — bit-identical
+// render output. Behavior across all five is: return null when the primary
+// flag is falsy, so call sites can render unconditionally with no outer
+// && guard.
 
-// ─── Category maps ────────────────────────────────────────────────────────────
-const CAT_ICONS = {
-  "Groceries": Utensils, "Restaurants": Coffee, "Gas & Fuel": Car,
-  "Entertainment": Film, "Shopping": ShoppingBag, "Utilities": Zap,
-  "Subscriptions": Repeat, "Health & Fitness": Heart, "Income": DollarSign,
-  "Travel": Plane, "Home": Home, "Education": GraduationCap,
-  "Gifts": Gift, "Music": Music, "Books": Book, "Other": Briefcase,
-};
-const CAT_COLORS = {
-  "Groceries": "#10b981", "Restaurants": "#f59e0b", "Gas & Fuel": "#ef4444",
-  "Entertainment": "#ec4899", "Shopping": "#8b5cf6", "Utilities": "#3b82f6",
-  "Subscriptions": "#06b6d4", "Health & Fitness": "#f43f5e", "Income": "#10b981",
-  "Travel": "#0ea5e9", "Home": "#a855f7", "Education": "#eab308",
-  "Gifts": "#ec4899", "Other": "#6b7280",
-};
+// AnimatedNumber, ProgressBar, IconButton, KpiCard, Toggle all live in
+// components/primitives.jsx — pure UI helpers with no app-scope
+// closures. Behavior bit-identical; import added at the top of the file.
 
-// ─── AnimatedNumber ───────────────────────────────────────────────────────────
-function AnimatedNumber({ value, format = fmt, duration = 0.9 }) {
-  const [display, setDisplay] = useState(value);
-  useEffect(() => {
-    const controls = framerAnimate(display, value, {
-      duration, ease: [0.22, 1, 0.36, 1],
-      onUpdate: (v) => setDisplay(v),
-    });
-    return () => controls.stop();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value]);
-  return <>{format(display)}</>;
-}
-
-// ─── Toast ────────────────────────────────────────────────────────────────────
-const ToastCtx = React.createContext(null);
-function ToastProvider({ children }) {
-  const [toasts, setToasts] = useState([]);
-  const push = useCallback((msg, type = "success") => {
-    const id = Date.now() + Math.random();
-    setToasts(t => [...t, { id, msg, type }]);
-    setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 3000);
-  }, []);
-  return (
-    <ToastCtx.Provider value={push}>
-      {children}
-      <div className="fixed top-0 left-0 right-0 z-[80] flex flex-col items-center pointer-events-none px-4 pt-2">
-        <AnimatePresence>
-          {toasts.map(t => (
-            <motion.div key={t.id}
-              initial={{ y: -60, opacity: 0, scale: 0.9 }}
-              animate={{ y: 0, opacity: 1, scale: 1 }}
-              exit={{ y: -40, opacity: 0, scale: 0.9 }}
-              transition={{ type: "spring", damping: 20, stiffness: 300 }}
-              className="mb-2 pointer-events-auto"
-            >
-              <div className={`flex items-center gap-2 px-4 py-3 rounded-full shadow-lg text-white text-sm font-medium ${
-                t.type === "error" ? "bg-rose-500/95" :
-                t.type === "warning" ? "bg-amber-500/95" :
-                "bg-emerald-500/95"
-              }`}>
-                {t.type === "success" && <Check className="w-4 h-4" />}
-                {t.type === "error" && <AlertCircle className="w-4 h-4" />}
-                {t.type === "warning" && <AlertTriangle className="w-4 h-4" />}
-                {t.msg}
-              </div>
-            </motion.div>
-          ))}
-        </AnimatePresence>
-      </div>
-    </ToastCtx.Provider>
-  );
-}
-const useToast = () => React.useContext(ToastCtx);
-
-// ─── ProgressBar ──────────────────────────────────────────────────────────────
-function ProgressBar({ value, color = "bg-emerald-500", darkMode, height = "h-2", delay = 0 }) {
-  return (
-    <div className={`${height} ${darkMode ? "bg-slate-800" : "bg-slate-100"} rounded-full overflow-hidden`}>
-      <motion.div
-        initial={{ width: 0 }}
-        animate={{ width: `${Math.min(value, 100)}%` }}
-        transition={{ duration: 1.1, delay, ease: [0.22, 1, 0.36, 1] }}
-        className={`h-full ${color} rounded-full`}
-      />
-    </div>
-  );
-}
-
-// ─── ConfirmDialog ────────────────────────────────────────────────────────────
-// In-app replacement for window.confirm for destructive actions. Matches
-// the app's design language (Sheet-like backdrop, rounded modal, themed)
-// and is more visually impactful than the native dialog, which can blend
-// into the browser chrome and be dismissed without the user really
-// noticing.
-//
-// Usage:
-//   <ConfirmDialog open={!!toDelete} ... />
-// Always rendered (open controls visibility) so AnimatePresence can run
-// the enter/exit transitions cleanly.
-function ConfirmDialog({
-  open, onConfirm, onCancel, theme, darkMode,
-  title = "Are you sure?",
-  message,
-  confirmLabel = "Delete",
-  cancelLabel = "Cancel",
-  destructive = true,
-  busy = false,
-}) {
-  // Hold the LATEST callbacks in refs so the effect's dep array only
-  // depends on `open`. Every ancestor re-render normally hands us fresh
-  // arrow-fn refs for onConfirm/onCancel (they're inline in the JSX),
-  // which used to force this effect to tear down + re-run — including
-  // during framer-motion's exit animation, which pollutes the global
-  // projection tracker and can freeze motion.div's on other tabs at
-  // opacity:0 the next time the user navigates. Refs remove the fake
-  // dep churn without changing behavior.
-  const onConfirmRef = useRef(onConfirm);
-  const onCancelRef  = useRef(onCancel);
-  useEffect(() => { onConfirmRef.current = onConfirm; });
-  useEffect(() => { onCancelRef.current  = onCancel;  });
-  useEffect(() => {
-    if (!open) return;
-    const h = (e) => {
-      if (e.key === "Escape") onCancelRef.current?.();
-      if (e.key === "Enter")  onConfirmRef.current?.();
-    };
-    document.addEventListener("keydown", h);
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", h);
-      document.body.style.overflow = "";
-    };
-  }, [open]);
-
-  const confirmCls = destructive
-    ? "bg-rose-500 hover:bg-rose-600 text-white shadow-sm shadow-rose-500/30"
-    : "bg-violet-500 hover:bg-violet-600 text-white shadow-sm shadow-violet-500/30";
-
-  return (
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.div
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[70]"
-            onClick={busy ? undefined : onCancel}
-          />
-          <div className="fixed inset-0 z-[71] flex items-center justify-center p-6 pointer-events-none">
-            <motion.div
-              initial={{ scale: 0.92, opacity: 0, y: 8 }}
-              animate={{ scale: 1,    opacity: 1, y: 0 }}
-              exit={{    scale: 0.92, opacity: 0, y: 8 }}
-              transition={{ type: "spring", damping: 26, stiffness: 320 }}
-              className={`pointer-events-auto w-full max-w-sm ${theme.surface} ${theme.text} rounded-3xl shadow-2xl border ${theme.border} overflow-hidden`}
-            >
-              <div className="p-6 text-center">
-                {destructive && (
-                  <div className={`mx-auto w-12 h-12 rounded-full flex items-center justify-center mb-3 ${
-                    darkMode ? "bg-rose-500/15" : "bg-rose-50"
-                  }`}>
-                    <AlertCircle className="w-6 h-6 text-rose-500" />
-                  </div>
-                )}
-                <h3 className="font-semibold text-base mb-1">{title}</h3>
-                {message && (
-                  <p className={`text-sm ${theme.textMuted} leading-relaxed whitespace-pre-line`}>{message}</p>
-                )}
-              </div>
-              <div className={`flex gap-2 px-5 pb-5`}>
-                <button
-                  type="button" onClick={onCancel} disabled={busy}
-                  className={`flex-1 py-2.5 rounded-xl text-sm font-medium ${theme.surface} border ${theme.border} ${theme.hover} disabled:opacity-50`}
-                >
-                  {cancelLabel}
-                </button>
-                <motion.button
-                  whileTap={{ scale: 0.97 }} onClick={onConfirm} disabled={busy}
-                  className={`flex-1 py-2.5 rounded-xl text-sm font-semibold disabled:opacity-60 ${confirmCls}`}
-                >
-                  {busy ? "Working…" : confirmLabel}
-                </motion.button>
-              </div>
-            </motion.div>
-          </div>
-        </>
-      )}
-    </AnimatePresence>
-  );
-}
-
-// ─── PendingPill ──────────────────────────────────────────────────────────────
-// Small amber chip rendered next to a transaction's merchant when Plaid has
-// reported it as `pending: true`. The sync stores pending status in
-// transactions.pending; this is just the visual indicator. Renders nothing
-// for posted transactions so the markup stays clean.
-// Notification bodies from automation alert actions carry a hidden
-// `[dedup:key]` marker so the engine can suppress repeat notifications
-// for the same condition. Strip it before rendering — the marker is
-// engine machinery, not user-facing text.
-function stripDedupMarker(body) {
-  if (!body) return "";
-  return String(body).replace(/\s*​?\[dedup:[^\]]+\]\s*$/, "").trim();
-}
-
-function PendingPill({ pending, darkMode, size = "sm" }) {
-  if (!pending) return null;
-  const cls = size === "xs"
-    ? "text-[9px] px-1.5 py-px"
-    : "text-[10px] px-1.5 py-0.5";
-  return (
-    <span className={`inline-flex items-center gap-1 ${cls} rounded-full font-semibold uppercase tracking-wide ${
-      darkMode ? "bg-amber-500/15 text-amber-400" : "bg-amber-50 text-amber-700"
-    }`}>
-      <span className="w-1 h-1 rounded-full bg-amber-500" />
-      Pending
-    </span>
-  );
-}
-
-// ─── TransferPill ─────────────────────────────────────────────────────────────
-// Blue chip on transactions that represent internal transfers between two of
-// the user's own accounts. These rows exist in the DB (their account
-// balances still need to reflect them) but they don't count toward income
-// or budget spending. Rendered anywhere a Pending pill can appear.
-function TransferPill({ isTransfer, darkMode, size = "sm" }) {
-  if (!isTransfer) return null;
-  const cls = size === "xs"
-    ? "text-[9px] px-1.5 py-px"
-    : "text-[10px] px-1.5 py-0.5";
-  return (
-    <span className={`inline-flex items-center gap-1 ${cls} rounded-full font-semibold uppercase tracking-wide ${
-      darkMode ? "bg-sky-500/15 text-sky-400" : "bg-sky-50 text-sky-700"
-    }`}>
-      <span className="w-1 h-1 rounded-full bg-sky-500" />
-      Transfer
-    </span>
-  );
-}
-
-// ─── ScheduledPill ────────────────────────────────────────────────────────────
-// Indigo chip for user-scheduled (future / expected) transactions. Distinct
-// from Pending (amber, Plaid-reported) so the user can tell "not settled yet"
-// from "I planned this ahead". Once sync.js adopts the row on a matching
-// real transaction, the pill disappears.
-function ScheduledPill({ isScheduled, darkMode, size = "sm" }) {
-  if (!isScheduled) return null;
-  const cls = size === "xs"
-    ? "text-[9px] px-1.5 py-px"
-    : "text-[10px] px-1.5 py-0.5";
-  return (
-    <span className={`inline-flex items-center gap-1 ${cls} rounded-full font-semibold uppercase tracking-wide ${
-      darkMode ? "bg-indigo-500/15 text-indigo-400" : "bg-indigo-50 text-indigo-700"
-    }`}>
-      <span className="w-1 h-1 rounded-full bg-indigo-500" />
-      Scheduled
-    </span>
-  );
-}
-
-// ─── ReceiptMarker ────────────────────────────────────────────────────────────
-// Small pink image outline shown next to a transaction's amount when it has
-// a receipt attachment. Purely visual — the actual receipt is opened from
-// the detail sheet. Kept intentionally minimal (no chip, no label) so the
-// row layout doesn't shift.
-function ReceiptMarker({ hasAttachment }) {
-  if (!hasAttachment) return null;
-  return (
-    <span title="Receipt attached" className="inline-flex items-center">
-      <ImageIcon className="w-3.5 h-3.5 text-pink-500" strokeWidth={2} />
-    </span>
-  );
-}
-
-// ─── AutomationErrorPill ─────────────────────────────────────────────────────
-// Red sticky pill on transactions where an automation errored. Per user spec
-// the ONLY way to clear this is to acknowledge the error in the Automations
-// tab — tapping the pill here does not clear it. Tooltip on hover tells the
-// user where to go.
-function AutomationErrorPill({ hasError, darkMode, size = "sm" }) {
-  if (!hasError) return null;
-  const cls = size === "xs"
-    ? "text-[9px] px-1.5 py-px"
-    : "text-[10px] px-1.5 py-0.5";
-  return (
-    <span
-      title="Rule error — see Automation history"
-      className={`inline-flex items-center gap-1 ${cls} rounded-full font-semibold uppercase tracking-wide cursor-help ${
-        darkMode ? "bg-rose-500/15 text-rose-400" : "bg-rose-50 text-rose-700"
-      }`}>
-      <span className="w-1 h-1 rounded-full bg-rose-500" />
-      Error
-    </span>
-  );
-}
-
-// ─── IconButton ───────────────────────────────────────────────────────────────
-function IconButton({ children, onClick, theme }) {
-  return (
-    <motion.button onClick={onClick} whileTap={{ scale: 0.85 }} className={`p-2 rounded-full ${theme.hover}`}>
-      {children}
-    </motion.button>
-  );
-}
-
-// ─── KpiCard ──────────────────────────────────────────────────────────────────
-function KpiCard({ label, value, icon: Icon, color, negative, theme, darkMode, format = fmt, onClick }) {
-  const palette = {
-    emerald: { bg: darkMode ? "bg-emerald-500/20" : "bg-emerald-50", icon: "text-emerald-500" },
-    amber:   { bg: darkMode ? "bg-amber-500/20"   : "bg-amber-50",   icon: "text-amber-500"   },
-    rose:    { bg: darkMode ? "bg-rose-500/20"     : "bg-rose-50",    icon: "text-rose-500"    },
-    violet:  { bg: darkMode ? "bg-violet-500/20"   : "bg-violet-50",  icon: "text-violet-500"  },
-    sky:     { bg: darkMode ? "bg-sky-500/20"       : "bg-sky-50",     icon: "text-sky-500"     },
-  };
-  const p = palette[color] || palette.emerald;
-  return (
-    <motion.button
-      variants={{ hidden: { opacity: 0, y: 20 }, visible: { opacity: 1, y: 0 } }}
-      whileTap={{ scale: 0.97 }}
-      onClick={onClick}
-      className={`w-full text-left p-4 rounded-2xl ${theme.surface} border ${theme.border} shadow-sm`}
-    >
-      <div className={`w-10 h-10 rounded-xl ${p.bg} flex items-center justify-center mb-3`}>
-        <Icon className={`w-5 h-5 ${p.icon}`} />
-      </div>
-      <div className={`text-xl font-bold private-amount ${negative ? "text-rose-500" : ""}`} tabIndex={0}>
-        <AnimatedNumber value={Number(value)} format={format} duration={0.7} />
-      </div>
-      <div className={`text-xs font-medium ${theme.textSubtle} mt-0.5`}>{label}</div>
-    </motion.button>
-  );
-}
-
-// ─── Sheet (bottom sheet on mobile, centered modal on desktop) ───────────────
-// Tracks whether viewport is ≥ lg (1024px). Updates on resize.
-function useIsDesktop() {
-  const [isDesktop, setIsDesktop] = useState(() =>
-    typeof window !== "undefined"
-      ? window.matchMedia("(min-width: 1024px)").matches
-      : false
-  );
-  useEffect(() => {
-    const mql = window.matchMedia("(min-width: 1024px)");
-    const handler = (e) => setIsDesktop(e.matches);
-    mql.addEventListener("change", handler);
-    return () => mql.removeEventListener("change", handler);
-  }, []);
-  return isDesktop;
-}
-
-function Sheet({ open, onClose, title, theme, children }) {
-  const isDesktop = useIsDesktop();
-
-  useEffect(() => {
-    if (!open) return;
-    const h = e => { if (e.key === "Escape") onClose(); };
-    document.addEventListener("keydown", h);
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", h);
-      document.body.style.overflow = "";
-    };
-  }, [open, onClose]);
-
-  // The inner panel content — shared between mobile drawer and desktop modal
-  const panel = (
-    <>
-      {!isDesktop && (
-        <div className="flex justify-center pt-3 pb-1">
-          <div className={`w-10 h-1.5 rounded-full ${theme.textSubtle === "text-slate-500" ? "bg-slate-300" : "bg-slate-700"} opacity-50`} />
-        </div>
-      )}
-      <div className={`sticky top-0 ${theme.surface} px-5 py-3 flex items-center justify-between border-b ${theme.border} z-10`}>
-        <h3 className="font-semibold text-base">{title}</h3>
-        <button onClick={onClose} className={`p-1.5 rounded-full ${theme.hover}`}>
-          <X className={`w-5 h-5 ${theme.textSubtle}`} />
-        </button>
-      </div>
-      <div className={`p-5 ${isDesktop ? "" : "pb-[calc(20px+env(safe-area-inset-bottom))]"}`}>
-        {children}
-      </div>
-    </>
-  );
-
-  return (
-    <AnimatePresence>
-      {open && (
-        <>
-          {/* Backdrop */}
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[60]"
-            onClick={onClose} />
-
-          {isDesktop ? (
-            // ── Desktop: flex-centered modal, scale+fade animation ──
-            // Wrapping div handles centering so framer-motion's transform
-            // (scale) doesn't fight CSS translate-based centering.
-            <div className="fixed inset-0 z-[61] flex items-center justify-center p-6 pointer-events-none">
-              <motion.div
-                initial={{ scale: 0.94, opacity: 0 }}
-                animate={{ scale: 1,    opacity: 1 }}
-                exit={{    scale: 0.94, opacity: 0 }}
-                transition={{ type: "spring", damping: 26, stiffness: 320 }}
-                className={`pointer-events-auto w-full max-w-md max-h-[85vh] overflow-y-auto rounded-3xl shadow-2xl ${theme.surface} ${theme.text}`}
-              >
-                {panel}
-              </motion.div>
-            </div>
-          ) : (
-            // ── Mobile: bottom drawer, slide-up animation (UNCHANGED) ──
-            <motion.div
-              initial={{ y: "100%", opacity: 0.8 }}
-              animate={{ y: 0,      opacity: 1 }}
-              exit={{    y: "100%", opacity: 0.8 }}
-              transition={{ type: "spring", damping: 32, stiffness: 320 }}
-              className={`fixed left-0 right-0 bottom-0 z-[61] ${theme.surface} ${theme.text} rounded-t-3xl shadow-2xl max-h-[92vh] overflow-y-auto`}
-            >
-              {panel}
-            </motion.div>
-          )}
-        </>
-      )}
-    </AnimatePresence>
-  );
-}
+// Sheet + useIsDesktop extracted to components/Sheet.jsx. Load-bearing
+// dual mobile/desktop render preserved byte-for-byte (per CLAUDE.md).
 
 // ─── Plaid Link Button ────────────────────────────────────────────────────────
 // Detect OAuth redirect-return (banks like Chase send users back with this param)
@@ -1166,155 +779,10 @@ function AuthScreen({ onAuth }) {
   );
 }
 
-// ─── Notifications Bell ───────────────────────────────────────────────────────
-function NotificationsBell({ theme, darkMode }) {
-  const { notifications, refreshAll } = useData();
-  const [open, setOpen] = useState(false);
-  const unread = notifications.filter(n => !n.readAt).length;
-
-  // Keep the installed-PWA app-icon badge in sync with the in-app
-  // unread count. The service worker also sets it when a push arrives,
-  // but the SW's number goes stale as soon as the user marks anything
-  // read in another tab / on another device — reconciling here catches
-  // that. No-op on browsers without the Badging API (all desktop
-  // Firefox, Safari on Mac, tab-only Chrome).
-  //
-  // GUARD: skip the very first render pass so a badge the SW set
-  // while the app was closed isn't immediately wiped by an initial
-  // unread=0 read that hasn't yet reflected the just-fetched data.
-  // Once real fetches start updating the count, the effect syncs
-  // normally (whether unread stays 0 or moves).
-  const badgeSyncMountRef = useRef(true);
-  useEffect(() => {
-    if (badgeSyncMountRef.current) { badgeSyncMountRef.current = false; return; }
-    if (typeof navigator === "undefined" || !("setAppBadge" in navigator)) return;
-    (unread > 0
-      ? navigator.setAppBadge(unread)
-      : navigator.clearAppBadge()
-    ).catch(() => { /* denied / unsupported — nothing we can do */ });
-  }, [unread]);
-
-  return (
-    <div className="relative">
-      <IconButton theme={theme} onClick={() => setOpen(!open)}>
-        <div className="relative">
-          <Bell className={`w-5 h-5 ${theme.textMuted}`} />
-          {unread > 0 && (
-            <span className="absolute -top-1 -right-1 w-4 h-4 bg-rose-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
-              {unread}
-            </span>
-          )}
-        </div>
-      </IconButton>
-      <AnimatePresence>
-        {open && (
-          <>
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-            <motion.div initial={{ opacity: 0, y: -5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}
-              className={`absolute right-0 mt-2 w-80 ${theme.surface} rounded-2xl shadow-xl border ${theme.border} z-50 max-h-96 overflow-y-auto`}>
-              <div className={`px-4 py-3 border-b ${theme.border} flex items-center justify-between`}>
-                <h3 className="font-semibold text-sm">Notifications</h3>
-                {unread > 0 && (
-                  <button onClick={async () => { await api.markAllNotificationsRead(); refreshAll(); }}
-                    className="text-xs text-violet-500 font-medium">Mark all read</button>
-                )}
-              </div>
-              {notifications.length === 0 ? (
-                <div className={`px-4 py-8 text-center text-sm ${theme.textSubtle}`}>No notifications</div>
-              ) : (
-                <div className={`divide-y ${theme.divide}`}>
-                  {notifications.map(n => (
-                    <div key={n.id} className={`px-4 py-3 ${!n.readAt ? (darkMode ? "bg-violet-500/10" : "bg-violet-50/50") : ""}`}>
-                      <div className="text-sm font-medium">{n.title}</div>
-                      {n.body && <div className={`text-xs ${theme.textMuted} mt-0.5`}>{stripDedupMarker(n.body)}</div>}
-                      <div className={`text-xs ${theme.textSubtle} mt-1`}>{new Date(n.createdAt).toLocaleString()}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-// ─── More Menu ────────────────────────────────────────────────────────────────
-function MoreMenu({ tabs, activeTab, setTab, theme, darkMode }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-  const active = tabs.find(t => t.id === activeTab);
-  useEffect(() => {
-    const h = e => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
-    document.addEventListener("mousedown", h);
-    return () => document.removeEventListener("mousedown", h);
-  }, []);
-  return (
-    <div ref={ref} className="relative">
-      <button onClick={() => setOpen(!open)}
-        className={`relative flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition ${
-          active ? (darkMode ? "text-violet-400" : "text-violet-700") : `${theme.textMuted} ${theme.hover}`
-        }`}>
-        {active
-          ? <><active.icon className="w-4 h-4 relative" /><span className="relative">{active.label}</span></>
-          : <><span>More</span><ChevronDown className="w-4 h-4" /></>
-        }
-      </button>
-      <AnimatePresence>
-        {open && (
-          <motion.div initial={{ opacity: 0, y: -5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}
-            className={`absolute top-full mt-1 right-0 w-48 ${theme.surface} border ${theme.border} rounded-xl shadow-lg overflow-hidden z-30`}>
-            {tabs.map(t => (
-              <button key={t.id} onClick={() => { setTab(t.id); setOpen(false); }}
-                className={`w-full flex items-center gap-2 px-3 py-2.5 text-sm ${theme.hover} ${activeTab === t.id ? "text-violet-500 font-semibold" : ""}`}>
-                <t.icon className="w-4 h-4" /> {t.label}
-              </button>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-// ─── Sidebar Account Group ────────────────────────────────────────────────────
-function SidebarGroup({ type, label, icon: Icon, accounts, theme, items }) {
-  // Two calling patterns:
-  //   (accounts, type) — filter accounts by type. Used for cash/credit/etc.
-  //   (items)          — render the supplied items as-is with the shape
-  //                      { id, name, institution?, balance }. Used for
-  //                      assets (car / boat / valuables) which live in
-  //                      a separate table but share the sidebar layout.
-  const visible = items ? items : accounts.filter(a => a.type === type);
-  if (!visible.length) return null;
-  const total = visible.reduce((s, a) => s + Number(a.balance), 0);
-  return (
-    <div className="mb-5">
-      <div className="flex items-center justify-between mb-2 px-1">
-        <div className="flex items-center gap-2">
-          <Icon className={`w-4 h-4 ${theme.textSubtle}`} />
-          <span className={`text-xs font-semibold ${theme.textSubtle} uppercase tracking-wider`}>{label}</span>
-        </div>
-        <span className={`text-sm font-semibold private-amount ${total < 0 ? "text-rose-500" : ""}`} tabIndex={0}>{fmt(total)}</span>
-      </div>
-      <div className="space-y-0.5">
-        {visible.map(acc => (
-          <div key={acc.id} className={`w-full flex items-center justify-between p-2 rounded-md ${theme.hover}`}>
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium truncate private-name" tabIndex={0}>{acc.name}</div>
-              <div className={`text-xs ${theme.textSubtle} truncate private-name`} tabIndex={0}>{acc.institution}</div>
-            </div>
-            <span className={`text-sm font-semibold ml-2 flex-shrink-0 private-amount ${Number(acc.balance) < 0 ? "text-rose-500" : ""}`} tabIndex={0}>
-              {fmtShort(Number(acc.balance))}
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
+// NotificationsBell, MoreMenu, SidebarGroup, KpiPeriodChips all moved
+// to components/nav.jsx. The NET_PERIODS constant below is kept here
+// because NetWorthChart still uses it; KPI_PERIODS (which was an alias
+// for NET_PERIODS) moved into nav.jsx with KpiPeriodChips.
 
 // ─── Net Worth Chart (with MTD/YTD/1M/3M/1Y/ALL selector) ────────────────────
 const NET_PERIODS = [
@@ -1325,57 +793,6 @@ const NET_PERIODS = [
   { id: "3m",  label: "3M"  },
   { id: "1y",  label: "1Y"  },
 ];
-
-// Same set the NetWorth chip row uses, shared by Cashflow + Spending-
-// by-Category KPI cards so all three period selectors behave identically.
-const KPI_PERIODS = NET_PERIODS;
-
-// Convert a period id to a { from, to } pair in YYYY-MM-DD LOCAL format.
-// `all` returns {} — no date filter, backend picks the default. All other
-// ids compute from today's local midnight so DST transitions don't shift
-// the boundary by an hour.
-function kpiRangeToDates(range) {
-  if (!range || range === "all") return {};
-  const now = new Date();
-  const to = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  let from = null;
-  if (range === "mtd") {
-    from = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
-  } else if (range === "ytd") {
-    from = `${now.getFullYear()}-01-01`;
-  } else if (range === "1m" || range === "3m" || range === "1y") {
-    const months = { "1m": 1, "3m": 3, "1y": 12 }[range];
-    const d = new Date(now);
-    d.setMonth(d.getMonth() - months);
-    from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  }
-  return from ? { from, to } : {};
-}
-
-// Chip pill row shared by the KPI cards. `expanded` swaps to a slightly
-// larger tap target when the card is rendered inside the fullscreen modal.
-function KpiPeriodChips({ range, setRange, theme, darkMode, expanded, exclude }) {
-  const size = expanded ? "px-3 py-1.5 text-xs" : "px-2.5 py-1 text-[11px]";
-  const excludeSet = new Set(exclude || []);
-  const periods = KPI_PERIODS.filter(p => !excludeSet.has(p.id));
-  return (
-    <div className={`flex items-center gap-1 p-1 rounded-full overflow-x-auto no-scrollbar ${
-      darkMode ? "bg-slate-800" : "bg-slate-100"
-    }`}>
-      {periods.map(p => {
-        const active = range === p.id;
-        return (
-          <button key={p.id} onClick={() => setRange(p.id)}
-            className={`${size} rounded-full font-semibold whitespace-nowrap transition ${
-              active ? "bg-violet-500 text-white" : theme.textMuted
-            }`}>
-            {p.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 function NetWorthChart({ theme, darkMode, variant = "hero" }) {
   // variant "hero"  → mobile-style gradient card
@@ -2299,593 +1716,10 @@ function TaxCategoriesPanel({ theme, darkMode, toast }) {
   );
 }
 
-// ─── Assets panel (AccountsTab) ───────────────────────────────────────────────
-// Non-account holdings that still contribute to net worth — vehicles,
-// jewelry, art, collectibles, property. Support 3 depreciation methods:
-//   none              → user maintains current_value manually
-//   straight_line     → drops evenly from acquired → salvage over N years
-//   declining_balance → drops by X%/yr on remaining value
-// A "refresh depreciation" button snaps current_value to the projected
-// value for today (server owns the compute).
-const ASSET_KINDS = [
-  { code: "vehicle",     label: "Vehicle" },
-  { code: "boat",        label: "Boat" },
-  { code: "jewelry",     label: "Jewelry" },
-  { code: "art",         label: "Art" },
-  { code: "collectible", label: "Collectible" },
-  { code: "property",    label: "Property" },
-  { code: "other",       label: "Other" },
-];
-function AssetsPanel({ theme, darkMode, toast, onChange }) {
-  const [assets, setAssets] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [editing, setEditing] = useState(null);
-  const [damageAsset, setDamageAsset] = useState(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try { setAssets(await api.listAssets()); }
-    catch { toast?.("Failed to load assets", "error"); }
-    finally { setLoading(false); }
-  }, [toast]);
-  useEffect(() => { load(); }, [load]);
-
-  const refresh = async (asset) => {
-    try {
-      await api.refreshAssetValue(asset.id);
-      toast?.("Value refreshed to projected depreciation", "success");
-      load(); onChange?.();
-    } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
-  };
-  const remove = async (asset) => {
-    if (!window.confirm(`Archive "${asset.name}"?`)) return;
-    try {
-      await api.deleteAsset(asset.id);
-      toast?.("Asset archived", "success");
-      load(); onChange?.();
-    } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
-  };
-
-  const total = assets.reduce((s, a) => s + Number(a.currentValue || 0), 0);
-
-  return (
-    <div className={`${theme.surface} rounded-2xl border ${theme.border} overflow-hidden`}>
-      <div className={`px-5 py-3.5 border-b ${theme.border} flex items-center justify-between`}>
-        <div>
-          <h3 className="font-semibold text-sm">Assets &amp; valuables</h3>
-          <div className={`text-xs ${theme.textSubtle}`}>
-            Total: <span className="private-amount" tabIndex={0}>{fmt(total)}</span> · counted in net worth
-          </div>
-        </div>
-        <button type="button" onClick={() => { setEditing(null); setShowForm(true); }}
-          className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-violet-500 text-white hover:bg-violet-600 flex items-center gap-1">
-          <Plus className="w-3 h-3" /> Add asset
-        </button>
-      </div>
-      {loading ? (
-        <div className={`p-4 text-xs ${theme.textSubtle}`}>Loading…</div>
-      ) : assets.length === 0 ? (
-        <div className={`p-6 text-center text-xs ${theme.textSubtle}`}>
-          No assets tracked. Add a car, boat, or valuable — it'll count toward net worth.
-        </div>
-      ) : (
-        <div className={`divide-y ${theme.divide}`}>
-          {assets.map(a => {
-            const drop = Number(a.acquiredValue) - Number(a.currentValue);
-            const dropPct = Number(a.acquiredValue) > 0
-              ? Math.round((drop / Number(a.acquiredValue)) * 100) : 0;
-            const projectedDiff = Number(a.projectedValue) - Number(a.currentValue);
-            const drift = Math.abs(projectedDiff) >= 1;
-            return (
-              <div key={a.id} className="flex items-center gap-3 px-5 py-3.5">
-                <div className="flex-1 min-w-0">
-                  <div className="font-semibold text-sm truncate">{a.name}</div>
-                  <div className={`text-xs ${theme.textSubtle}`}>
-                    {(ASSET_KINDS.find(k => k.code === a.kind) || {}).label || "Other"} ·
-                    Acquired {a.acquiredDate} at <span className="private-amount" tabIndex={0}>{fmt(a.acquiredValue)}</span>
-                    {drop > 0 && <> · Down {dropPct}%</>}
-                  </div>
-                  {drift && a.depreciationMethod !== "none" && (
-                    <div className={`text-[10px] mt-0.5 ${projectedDiff < 0 ? "text-rose-500" : "text-emerald-500"}`}>
-                      Projected {fmt(a.projectedValue)} today —
-                      <button type="button" onClick={() => refresh(a)} className="ml-1 underline hover:text-violet-500">
-                        refresh
-                      </button>
-                    </div>
-                  )}
-                  {a.damageEventCount > 0 && (
-                    <div className="text-[10px] mt-0.5 text-rose-500">
-                      {a.damageEventCount} damage {a.damageEventCount === 1 ? "event" : "events"} · −<span className="private-amount" tabIndex={0}>{fmt(a.damageTotal)}</span>
-                    </div>
-                  )}
-                  {a.loanAccountId && (
-                    <div className={`text-[10px] mt-0.5 ${theme.textSubtle}`}>
-                      Loan: <span className="private-name" tabIndex={0}>{a.loanAccountName}</span> · owed <span className="private-amount" tabIndex={0}>{fmt(a.loanBalance)}</span>
-                      {" · "}
-                      <span className={`font-semibold ${Number(a.netPosition) >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                        net <span className="private-amount" tabIndex={0}>{fmt(a.netPosition)}</span>
-                      </span>
-                    </div>
-                  )}
-                </div>
-                <div className="text-right">
-                  <div className="text-sm font-semibold private-amount" tabIndex={0}>{fmt(a.currentValue)}</div>
-                  <div className="flex items-center gap-1 justify-end flex-wrap">
-                    <button type="button" onClick={() => setDamageAsset(a)}
-                      className={`text-[10px] ${theme.textSubtle} hover:text-rose-500`}>
-                      Log damage
-                    </button>
-                    <button type="button" onClick={() => { setEditing(a); setShowForm(true); }}
-                      className={`text-[10px] ${theme.textSubtle} hover:text-violet-500`}>
-                      Edit
-                    </button>
-                    <button type="button" onClick={() => remove(a)}
-                      className={`text-[10px] ${theme.textSubtle} hover:text-rose-500`}>
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      <AssetFormSheet open={showForm} onClose={() => { setShowForm(false); setEditing(null); }}
-        editing={editing} theme={theme} darkMode={darkMode} toast={toast}
-        onSaved={() => { setShowForm(false); setEditing(null); load(); onChange?.(); }} />
-      <AssetDamageSheet open={!!damageAsset} onClose={() => setDamageAsset(null)}
-        asset={damageAsset} theme={theme} darkMode={darkMode} toast={toast}
-        onChanged={() => { load(); onChange?.(); }} />
-    </div>
-  );
-}
-
-// ─── Import Preview Sheet ─────────────────────────────────────────────────────
-// After a QIF/OFX/QFX/MNY file's preview_only pass, this sheet lists each
-// account the file names and asks the user what to do with it: attach the
-// transactions to an existing account, create a new one (name prefilled,
-// editable), or skip those transactions entirely. Confirming submits the
-// mapping to the backend for the real import.
-function ImportPreviewSheet({ open, preview, accounts, theme, darkMode, onClose, onConfirm }) {
-  const [decisions, setDecisions] = useState({});
-  const inputCls = `w-full px-3 py-2 ${theme.inputBg} border ${theme.border} rounded-xl text-sm focus:outline-none focus:border-violet-500`;
-
-  useEffect(() => {
-    if (!open || !preview?.accounts) return;
-    // Seed defaults: for every named file-account, pre-select "create new"
-    // with the file's name as the prefilled account name. Unnamed buckets
-    // default to skip because the user hasn't been told what those are
-    // yet — they can flip to "existing" or "create" from the sheet.
-    const seed = {};
-    for (const a of preview.accounts) {
-      const key = a.name || "__unnamed__";
-      seed[key] = a.name
-        ? { action: "create", name: a.name, type: "cash" }
-        : { action: "skip" };
-    }
-    setDecisions(seed);
-  }, [open, preview]);
-
-  if (!open || !preview) return null;
-  const list = preview.accounts || [];
-
-  const update = (key, patch) => {
-    setDecisions(d => ({ ...d, [key]: { ...(d[key] || {}), ...patch } }));
-  };
-
-  const readyToSubmit = list.every(a => {
-    const key = a.name || "__unnamed__";
-    const d = decisions[key];
-    if (!d) return false;
-    if (d.action === "create") return !!d.name?.trim();
-    if (d.action === "existing") return !!d.account_id;
-    return true;
-  });
-
-  return (
-    <Sheet open={open} onClose={onClose}
-      title={`Import ${preview.format?.toUpperCase() || ""} — map ${list.length} account${list.length === 1 ? "" : "s"}`}
-      theme={theme}>
-      <div className="space-y-4">
-        <div className={`text-xs ${theme.textSubtle}`}>
-          {preview.totalTxns} transaction{preview.totalTxns === 1 ? "" : "s"} across {list.length} account{list.length === 1 ? "" : "s"}. Choose what to do with each.
-        </div>
-        {list.map((a) => {
-          const key = a.name || "__unnamed__";
-          const d = decisions[key] || {};
-          return (
-            <div key={key} className={`border ${theme.border} rounded-xl p-3 space-y-2`}>
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-semibold truncate">
-                    {a.name || <span className={theme.textSubtle}>(unnamed / no account in file)</span>}
-                  </div>
-                  <div className={`text-[10px] ${theme.textSubtle}`}>
-                    {a.txnCount} txn · {a.firstDate} → {a.lastDate}
-                    {a.sampleMerchants?.length > 0 && (
-                      <> · e.g. {a.sampleMerchants.slice(0, 3).join(", ")}</>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div className={`flex items-center gap-1 p-0.5 rounded-full ${darkMode ? "bg-slate-800" : "bg-slate-100"}`}>
-                {["create", "existing", "skip"].map(action => (
-                  <button key={action} type="button"
-                    onClick={() => update(key, { action })}
-                    className={`flex-1 px-2 py-1 rounded-full text-[11px] font-semibold ${
-                      d.action === action ? "bg-violet-500 text-white" : theme.textMuted
-                    }`}>
-                    {action === "create" ? "Create new" : action === "existing" ? "Map to existing" : "Skip"}
-                  </button>
-                ))}
-              </div>
-              {d.action === "create" && (
-                <div className="grid grid-cols-3 gap-2">
-                  <input className={`col-span-2 ${inputCls}`}
-                    value={d.name || ""} placeholder="Account name"
-                    onChange={e => update(key, { name: e.target.value })} />
-                  <select className={inputCls}
-                    value={d.type || "cash"}
-                    onChange={e => update(key, { type: e.target.value })}>
-                    <option value="cash">Cash</option>
-                    <option value="credit">Credit</option>
-                    <option value="investment">Investment</option>
-                    <option value="loan">Loan</option>
-                  </select>
-                </div>
-              )}
-              {d.action === "existing" && (
-                <select className={inputCls}
-                  value={d.account_id || ""}
-                  onChange={e => update(key, { account_id: Number(e.target.value) || null })}>
-                  <option value="">— pick an account —</option>
-                  {accounts.map(x => (
-                    <option key={x.id} value={x.id}>
-                      {x.name}{x.institution ? ` · ${x.institution}` : ""}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-          );
-        })}
-        <div className="flex gap-2 pt-2">
-          <button type="button" onClick={onClose}
-            className={`flex-1 py-2.5 rounded-xl text-sm font-medium ${theme.surface} border ${theme.border}`}>
-            Cancel
-          </button>
-          <button type="button" disabled={!readyToSubmit}
-            onClick={() => onConfirm(decisions)}
-            className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-violet-500 text-white hover:bg-violet-600 disabled:opacity-40">
-            Import
-          </button>
-        </div>
-      </div>
-    </Sheet>
-  );
-}
-
-function AssetDamageSheet({ open, onClose, asset, theme, darkMode, toast, onChanged }) {
-  const [events, setEvents] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [form, setForm] = useState({
-    event_date: new Date().toISOString().slice(0, 10),
-    description: "",
-    value_impact: "",
-    kind: "damage",
-  });
-  const [saving, setSaving] = useState(false);
-  const inputCls = `w-full px-3 py-2 ${theme.inputBg} border ${theme.border} rounded-xl text-sm focus:outline-none focus:border-violet-500`;
-
-  useEffect(() => {
-    if (!open || !asset) return;
-    setForm({
-      event_date: new Date().toISOString().slice(0, 10),
-      description: "", value_impact: "", kind: "damage",
-    });
-    setLoading(true);
-    api.listAssetDamage(asset.id)
-      .then(setEvents)
-      .catch(() => toast?.("Failed to load damage log", "error"))
-      .finally(() => setLoading(false));
-  }, [open, asset, toast]);
-
-  const save = async () => {
-    const raw = Number(form.value_impact);
-    if (!form.description.trim() || !Number.isFinite(raw) || raw <= 0) {
-      toast?.("Description and positive amount required", "error"); return;
-    }
-    // Damage subtracts value; repair adds it back (negative impact).
-    const signed = form.kind === "repair" ? -raw : raw;
-    setSaving(true);
-    try {
-      await api.logAssetDamage(asset.id, {
-        event_date: form.event_date,
-        description: form.description.trim(),
-        value_impact: signed,
-      });
-      toast?.(form.kind === "repair" ? "Repair logged" : "Damage logged", "success");
-      const list = await api.listAssetDamage(asset.id);
-      setEvents(list);
-      setForm({ ...form, description: "", value_impact: "" });
-      onChanged?.();
-    } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
-    finally { setSaving(false); }
-  };
-
-  const remove = async (evt) => {
-    if (!window.confirm(`Undo "${evt.description}"? Current value will be restored.`)) return;
-    try {
-      await api.deleteAssetDamage(evt.id);
-      toast?.("Reverted", "success");
-      const list = await api.listAssetDamage(asset.id);
-      setEvents(list);
-      onChanged?.();
-    } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
-  };
-
-  return (
-    <Sheet open={open} onClose={onClose} title={asset ? `${asset.name} — damage log` : "Damage log"} theme={theme}>
-      <div className="space-y-4">
-        <div className={`text-xs ${theme.textSubtle}`}>
-          Log damage (fender-bender, hail, scratch) to subtract value, or log a repair to add it back.
-          The change flows into net worth and survives depreciation refreshes.
-        </div>
-        <div className={`${theme.inputBg} border ${theme.border} rounded-xl p-3 space-y-2`}>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className={`text-[10px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Kind</label>
-              <select value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })} className={inputCls}>
-                <option value="damage">Damage (subtracts)</option>
-                <option value="repair">Repair (adds back)</option>
-              </select>
-            </div>
-            <div>
-              <label className={`text-[10px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Date</label>
-              <input type="date" value={form.event_date}
-                onChange={e => setForm({ ...form, event_date: e.target.value })} className={inputCls} />
-            </div>
-          </div>
-          <div>
-            <label className={`text-[10px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Description</label>
-            <input value={form.description} onChange={e => setForm({ ...form, description: e.target.value })}
-              placeholder="e.g. Rear bumper repair estimate" className={inputCls} />
-          </div>
-          <div>
-            <label className={`text-[10px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>
-              {form.kind === "repair" ? "Value restored ($)" : "Value lost ($)"}
-            </label>
-            <input type="number" step="0.01" min="0" value={form.value_impact}
-              onChange={e => setForm({ ...form, value_impact: e.target.value })} className={inputCls} />
-          </div>
-          <button type="button" onClick={save} disabled={saving}
-            className={`w-full py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-60 ${
-              form.kind === "repair" ? "bg-emerald-500 hover:bg-emerald-600" : "bg-rose-500 hover:bg-rose-600"
-            }`}>
-            {saving ? "Saving…" : form.kind === "repair" ? "Log repair" : "Log damage"}
-          </button>
-        </div>
-        <div>
-          <div className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-2`}>History</div>
-          {loading ? (
-            <div className={`text-xs ${theme.textSubtle}`}>Loading…</div>
-          ) : events.length === 0 ? (
-            <div className={`text-xs ${theme.textSubtle}`}>No damage or repairs logged yet.</div>
-          ) : (
-            <div className={`divide-y ${theme.divide} border ${theme.border} rounded-xl overflow-hidden`}>
-              {events.map(e => {
-                const isRepair = Number(e.valueImpact) < 0;
-                return (
-                  <div key={e.id} className="flex items-center gap-2 px-3 py-2">
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm truncate">{e.description}</div>
-                      <div className={`text-[10px] ${theme.textSubtle}`}>{e.eventDate}</div>
-                    </div>
-                    <div className={`text-sm font-semibold private-amount ${isRepair ? "text-emerald-500" : "text-rose-500"}`} tabIndex={0}>
-                      {isRepair ? "+" : "−"}{fmt(Math.abs(Number(e.valueImpact)))}
-                    </div>
-                    <button type="button" onClick={() => remove(e)}
-                      className={`text-[10px] ${theme.textSubtle} hover:text-rose-500`}>
-                      Undo
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-    </Sheet>
-  );
-}
-
-function AssetFormSheet({ open, onClose, editing, theme, darkMode, toast, onSaved }) {
-  const [form, setForm] = useState(() => defaultAssetForm());
-  const [saving, setSaving] = useState(false);
-  const [loanAccounts, setLoanAccounts] = useState([]);
-  const inputCls = `w-full px-3 py-2 ${theme.inputBg} border ${theme.border} rounded-xl text-sm focus:outline-none focus:border-violet-500`;
-
-  useEffect(() => {
-    if (!open) return;
-    // Load loan-type accounts the user could link.
-    api.listEligibleAssetLoans().then(setLoanAccounts).catch(() => setLoanAccounts([]));
-    if (editing) {
-      setForm({
-        name: editing.name || "", kind: editing.kind || "other",
-        acquired_date: editing.acquiredDate?.slice(0, 10) || new Date().toISOString().slice(0, 10),
-        acquired_value: String(editing.acquiredValue ?? ""),
-        current_value: String(editing.currentValue ?? ""),
-        salvage_value: String(editing.salvageValue ?? "0"),
-        useful_life_years: String(editing.usefulLifeYears ?? ""),
-        depreciation_method: editing.depreciationMethod || "none",
-        declining_rate: String(editing.decliningRate ?? "20"),
-        notes: editing.notes || "",
-        loan_account_id: editing.loanAccountId ? String(editing.loanAccountId) : "",
-      });
-    } else {
-      setForm(defaultAssetForm());
-    }
-  }, [open, editing]);
-
-  const save = async () => {
-    if (!form.name.trim() || !(Number(form.acquired_value) >= 0)) {
-      toast?.("Name and acquired value required", "error"); return;
-    }
-    setSaving(true);
-    try {
-      const payload = {
-        ...form,
-        acquired_value: Number(form.acquired_value),
-        current_value: form.current_value ? Number(form.current_value) : Number(form.acquired_value),
-        salvage_value: Number(form.salvage_value) || 0,
-        useful_life_years: Number(form.useful_life_years) || 0,
-        declining_rate: Number(form.declining_rate) || 20,
-        // Empty string = unlink (null), otherwise coerce to number.
-        loan_account_id: form.loan_account_id === "" ? null : Number(form.loan_account_id),
-      };
-      if (editing) await api.updateAsset(editing.id, payload);
-      else await api.createAsset(payload);
-      toast?.(editing ? "Asset updated" : "Asset added", "success");
-      onSaved();
-    } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
-    finally { setSaving(false); }
-  };
-
-  return (
-    <Sheet open={open} onClose={onClose} title={editing ? "Edit asset" : "Add asset"} theme={theme}>
-      <div className="space-y-3">
-        <div>
-          <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Name</label>
-          <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })}
-            placeholder="e.g. Honda Civic" className={inputCls} />
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Kind</label>
-            <select value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })} className={inputCls}>
-              {ASSET_KINDS.map(k => <option key={k.code} value={k.code}>{k.label}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Acquired date</label>
-            <input type="date" value={form.acquired_date}
-              onChange={e => setForm({ ...form, acquired_date: e.target.value })} className={inputCls} />
-          </div>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Acquired value</label>
-            <input type="number" step="0.01" value={form.acquired_value}
-              onChange={e => setForm({ ...form, acquired_value: e.target.value })} className={inputCls} />
-          </div>
-          <div>
-            <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Current value</label>
-            <input type="number" step="0.01" value={form.current_value}
-              onChange={e => setForm({ ...form, current_value: e.target.value })} className={inputCls} />
-          </div>
-        </div>
-        <div>
-          <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Value curve</label>
-          <select value={form.depreciation_method}
-            onChange={e => setForm({ ...form, depreciation_method: e.target.value })} className={inputCls}>
-            <option value="none">None — value stays put until I change it</option>
-            <option value="straight_line">Depreciate straight-line — drops evenly to salvage over N years</option>
-            <option value="declining_balance">Depreciate declining balance — X% off the remaining value each year</option>
-            <option value="appreciating">Appreciate — grows X% per year (real estate, art, collectibles)</option>
-          </select>
-        </div>
-        {form.depreciation_method === "straight_line" && (
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Useful life (years)</label>
-              <input type="number" step="0.5" value={form.useful_life_years}
-                onChange={e => setForm({ ...form, useful_life_years: e.target.value })} className={inputCls} />
-            </div>
-            <div>
-              <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Salvage value</label>
-              <input type="number" step="0.01" value={form.salvage_value}
-                onChange={e => setForm({ ...form, salvage_value: e.target.value })} className={inputCls} />
-            </div>
-          </div>
-        )}
-        {form.depreciation_method === "declining_balance" && (
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Rate (% per year)</label>
-              <input type="number" step="0.5" value={form.declining_rate}
-                onChange={e => setForm({ ...form, declining_rate: e.target.value })} className={inputCls} />
-            </div>
-            <div>
-              <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Salvage value</label>
-              <input type="number" step="0.01" value={form.salvage_value}
-                onChange={e => setForm({ ...form, salvage_value: e.target.value })} className={inputCls} />
-            </div>
-          </div>
-        )}
-        {form.depreciation_method === "appreciating" && (
-          <div>
-            <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Growth rate (% per year)</label>
-            <input type="number" step="0.5" value={form.declining_rate}
-              onChange={e => setForm({ ...form, declining_rate: e.target.value })}
-              placeholder="5" className={inputCls} />
-            <div className={`text-[10px] ${theme.textSubtle} mt-1`}>
-              National residential real estate has averaged ~3–5% nominal per year over the last century; art and collectibles are much noisier.
-            </div>
-          </div>
-        )}
-        <div>
-          <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>Notes</label>
-          <input value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })}
-            className={inputCls} />
-        </div>
-        <div>
-          <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider mb-1 block`}>
-            Loan on this asset (optional)
-          </label>
-          {loanAccounts.length === 0 ? (
-            <div className={`text-[11px] ${theme.textSubtle} px-3 py-2 border ${theme.border} rounded-xl`}>
-              No loan-type accounts yet. Add one under Accounts → Add Manual (Type: Loan) to link it here.
-            </div>
-          ) : (
-            <select value={form.loan_account_id}
-              onChange={e => setForm({ ...form, loan_account_id: e.target.value })} className={inputCls}>
-              <option value="">Not linked</option>
-              {loanAccounts.map(l => (
-                <option key={l.id} value={l.id}>
-                  {l.name}{l.institution ? ` · ${l.institution}` : ""} · owed {fmt(Math.abs(Number(l.balance) || 0))}
-                </option>
-              ))}
-            </select>
-          )}
-          <div className={`text-[10px] ${theme.textSubtle} mt-1`}>
-            Linking shows a per-asset net position (asset value − amount owed). Net worth math is unchanged — both sides were already counted.
-          </div>
-        </div>
-        <div className="flex gap-2 pt-2">
-          <button type="button" onClick={onClose}
-            className={`flex-1 py-2.5 rounded-xl text-sm font-medium ${theme.textSubtle}`}>Cancel</button>
-          <button type="button" onClick={save} disabled={saving}
-            className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-violet-500 text-white hover:bg-violet-600 disabled:opacity-60">
-            {saving ? "Saving…" : editing ? "Save changes" : "Add asset"}
-          </button>
-        </div>
-      </div>
-    </Sheet>
-  );
-}
-
-function defaultAssetForm() {
-  return {
-    name: "", kind: "vehicle",
-    acquired_date: new Date().toISOString().slice(0, 10),
-    acquired_value: "", current_value: "",
-    salvage_value: "0", useful_life_years: "5",
-    depreciation_method: "none", declining_rate: "20",
-    notes: "",
-    loan_account_id: "",
-  };
-}
+// ASSET_KINDS + AssetsPanel + AssetDamageSheet + AssetFormSheet +
+// defaultAssetForm extracted to features/assets.jsx. Prop signatures
+// unchanged. ASSET_KINDS is still imported here for Shell's sidebar
+// group label.
 
 // ─── Custom Reports panel (Settings > Data) ───────────────────────────────────
 // Pivot-style report builder: pick 1-2 dimensions, pick a measure, pick a
@@ -3252,7 +2086,13 @@ function ReconcileSheet({ open, onClose, account, theme, darkMode, toast, onFina
 
 // ─── Accounts Tab ─────────────────────────────────────────────────────────────
 function AccountsTab({ theme, darkMode, toast }) {
-  const { accounts, refreshAll } = useData();
+  // refreshAll is still needed here for the four Plaid / cascading-
+  // delete call sites below. The two clean mutations (create + edit
+  // manual account) use narrower refreshers — see per-site comments.
+  const {
+    accounts, refreshAll,
+    refreshAccounts, refreshSummary, refreshAssets,
+  } = useData();
   const { user: _accUser } = useAuth();
   const plaidEnabled = !(_accUser && _accUser.plaid_enabled === false);
   const [syncing, setSyncing] = useState(false);
@@ -3315,7 +2155,11 @@ function AccountsTab({ theme, darkMode, toast }) {
       toast?.("Account added", "success");
       setShowAdd(false);
       setAddForm({ name: "", type: "cash", subtype: "", balance: "", institution: "", link_asset_id: "", is_business: false });
-      refreshAll();
+      // Narrow refresh — a brand-new account has no transactions yet.
+      // Accounts list changes (new row), net worth changes (balance),
+      // and if the form linked a loan-type account to an asset the
+      // asset's loanAccountId backref changes too.
+      refreshAccounts(); refreshSummary(); refreshAssets();
     } catch (e) {
       toast?.("Failed: " + (e.message || ""), "error");
     } finally { setAdding(false); }
@@ -3468,7 +2312,10 @@ function AccountsTab({ theme, darkMode, toast }) {
       </div>
 
       {/* Assets & valuables */}
-      <AssetsPanel theme={theme} darkMode={darkMode} toast={toast} onChange={refreshAll} />
+      {/* Narrow refresh — asset mutations only affect the assets table
+          and net worth. No cascade to transactions / budgets / etc. */}
+      <AssetsPanel theme={theme} darkMode={darkMode} toast={toast}
+        onChange={() => { refreshAssets(); refreshSummary(); }} />
 
       {/* Add manual account sheet */}
       <Sheet open={showAdd} onClose={() => setShowAdd(false)} title="Add Manual Account" theme={theme}>
@@ -3588,7 +2435,11 @@ function AccountsTab({ theme, darkMode, toast }) {
       <EditAccountSheet open={!!editingAccount} account={editingAccount}
         theme={theme} darkMode={darkMode} toast={toast}
         onClose={() => setEditingAccount(null)}
-        onSaved={() => { setEditingAccount(null); refreshAll(); }} />
+        // Narrow refresh — edit only changes name/balance/subtype on
+        // one account row. No cascading effects on transactions or
+        // aggregates (transaction rows don't denormalize the account
+        // name; they join at render time via `accounts`).
+        onSaved={() => { setEditingAccount(null); refreshAccounts(); refreshSummary(); }} />
     </div>
   );
 }
@@ -3682,6 +2533,131 @@ function EditAccountSheet({ open, onClose, account, theme, darkMode, toast, onSa
           <button type="button" onClick={save} disabled={saving}
             className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-violet-500 text-white hover:bg-violet-600 disabled:opacity-60">
             {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+// ─── Import preview sheet ─────────────────────────────────────────────────────
+// Per-file-account mapping UI for QIF / OFX / MNY imports. The parser returns
+// a `preview` with one row per discovered file-account; this sheet lets the
+// user pick create-new / map-to-existing / skip for each, then feeds the
+// decisions back via onConfirm(decisions) to the actual import call.
+// Called from SettingsPanel (the Data section).
+function ImportPreviewSheet({ open, preview, accounts, theme, darkMode, onClose, onConfirm }) {
+  const [decisions, setDecisions] = useState({});
+  const inputCls = `w-full px-3 py-2 ${theme.inputBg} border ${theme.border} rounded-xl text-sm focus:outline-none focus:border-violet-500`;
+
+  useEffect(() => {
+    if (!open || !preview?.accounts) return;
+    // Seed defaults: for every named file-account, pre-select "create new"
+    // with the file's name as the prefilled account name. Unnamed buckets
+    // default to skip because the user hasn't been told what those are
+    // yet — they can flip to "existing" or "create" from the sheet.
+    const seed = {};
+    for (const a of preview.accounts) {
+      const key = a.name || "__unnamed__";
+      seed[key] = a.name
+        ? { action: "create", name: a.name, type: "cash" }
+        : { action: "skip" };
+    }
+    setDecisions(seed);
+  }, [open, preview]);
+
+  if (!open || !preview) return null;
+  const list = preview.accounts || [];
+
+  const update = (key, patch) => {
+    setDecisions(d => ({ ...d, [key]: { ...(d[key] || {}), ...patch } }));
+  };
+
+  const readyToSubmit = list.every(a => {
+    const key = a.name || "__unnamed__";
+    const d = decisions[key];
+    if (!d) return false;
+    if (d.action === "create") return !!d.name?.trim();
+    if (d.action === "existing") return !!d.account_id;
+    return true;
+  });
+
+  return (
+    <Sheet open={open} onClose={onClose}
+      title={`Import ${preview.format?.toUpperCase() || ""} — map ${list.length} account${list.length === 1 ? "" : "s"}`}
+      theme={theme}>
+      <div className="space-y-4">
+        <div className={`text-xs ${theme.textSubtle}`}>
+          {preview.totalTxns} transaction{preview.totalTxns === 1 ? "" : "s"} across {list.length} account{list.length === 1 ? "" : "s"}. Choose what to do with each.
+        </div>
+        {list.map((a) => {
+          const key = a.name || "__unnamed__";
+          const d = decisions[key] || {};
+          return (
+            <div key={key} className={`border ${theme.border} rounded-xl p-3 space-y-2`}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-semibold truncate">
+                    {a.name || <span className={theme.textSubtle}>(unnamed / no account in file)</span>}
+                  </div>
+                  <div className={`text-[10px] ${theme.textSubtle}`}>
+                    {a.txnCount} txn · {a.firstDate} → {a.lastDate}
+                    {a.sampleMerchants?.length > 0 && (
+                      <> · e.g. {a.sampleMerchants.slice(0, 3).join(", ")}</>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className={`flex items-center gap-1 p-0.5 rounded-full ${darkMode ? "bg-slate-800" : "bg-slate-100"}`}>
+                {["create", "existing", "skip"].map(action => (
+                  <button key={action} type="button"
+                    onClick={() => update(key, { action })}
+                    className={`flex-1 px-2 py-1 rounded-full text-[11px] font-semibold ${
+                      d.action === action ? "bg-violet-500 text-white" : theme.textMuted
+                    }`}>
+                    {action === "create" ? "Create new" : action === "existing" ? "Map to existing" : "Skip"}
+                  </button>
+                ))}
+              </div>
+              {d.action === "create" && (
+                <div className="grid grid-cols-3 gap-2">
+                  <input className={`col-span-2 ${inputCls}`}
+                    value={d.name || ""} placeholder="Account name"
+                    onChange={e => update(key, { name: e.target.value })} />
+                  <select className={inputCls}
+                    value={d.type || "cash"}
+                    onChange={e => update(key, { type: e.target.value })}>
+                    <option value="cash">Cash</option>
+                    <option value="credit">Credit</option>
+                    <option value="investment">Investment</option>
+                    <option value="loan">Loan</option>
+                  </select>
+                </div>
+              )}
+              {d.action === "existing" && (
+                <select className={inputCls}
+                  value={d.account_id || ""}
+                  onChange={e => update(key, { account_id: Number(e.target.value) || null })}>
+                  <option value="">— pick an account —</option>
+                  {accounts.map(x => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}{x.institution ? ` · ${x.institution}` : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          );
+        })}
+        <div className="flex gap-2 pt-2">
+          <button type="button" onClick={onClose}
+            className={`flex-1 py-2.5 rounded-xl text-sm font-medium ${theme.surface} border ${theme.border}`}>
+            Cancel
+          </button>
+          <button type="button" disabled={!readyToSubmit}
+            onClick={() => onConfirm(decisions)}
+            className="flex-1 py-2.5 rounded-xl text-sm font-semibold bg-violet-500 text-white hover:bg-violet-600 disabled:opacity-40">
+            Import
           </button>
         </div>
       </div>
@@ -3787,7 +2763,25 @@ function TransferSheet({ open, onClose, accounts, theme, darkMode, toast, onSave
 }
 
 function TransactionsTab({ theme, darkMode, toast }) {
-  const { transactions, accounts, categories, budgets, refreshAll } = useData();
+  // Transaction mutations in this tab ripple through: transactions
+  // (the row), accounts (manual-balance auto-adjust), summary (net
+  // worth), cashflow + byCategory (aggregates), budgets (spent) +
+  // trackers (income/credit/zero-based). That's 9 endpoints vs
+  // refreshAll's 15 — ~40% savings per mutation while remaining
+  // correct for every mutation shape. The compound helper below
+  // chains them so call sites stay one-line.
+  const {
+    transactions, accounts, categories, budgets,
+    refreshTransactions, refreshAccounts, refreshSummary,
+    refreshAggregates, refreshBudgets,
+  } = useData();
+  const refreshTxnMutation = useCallback(() => {
+    refreshTransactions();
+    refreshAccounts();
+    refreshSummary();
+    refreshAggregates();
+    refreshBudgets();
+  }, [refreshTransactions, refreshAccounts, refreshSummary, refreshAggregates, refreshBudgets]);
   const [search, setSearch] = useState("");
   const [showAdd, setShowAdd] = useState(false);
   const [showTransfer, setShowTransfer] = useState(false);
@@ -3868,12 +2862,12 @@ function TransactionsTab({ theme, darkMode, toast }) {
   // Category-edit flow: 'pick' = pick new category, 'scope' = ask just-this/all-future
   const [catEdit, setCatEdit] = useState(null); // { stage, newCategory }
   // Paystub editor sheet — open when set, holds the transaction being edited.
-  // Saved via api.savePaystub, then refreshAll picks up the new blob for the
-  // detail sheet's summary render.
+  // Saved via api.savePaystub, then refreshTxnMutation picks up the new
+  // blob for the detail sheet's summary render.
   const [paystubEdit, setPaystubEdit] = useState(null);
   // Scheduled transactions — separate list from the main table. Loaded on
-  // mount + refreshed whenever we mutate one; also picks up sync-time
-  // adoptions since a full refreshAll re-fetches this endpoint too.
+  // mount + refreshed whenever we mutate one; sync-time adoptions arrive
+  // via Shell's periodic refreshAll (header sync + sync-on-open).
   const [scheduled, setScheduled] = useState([]);
   const [showScheduleForm, setShowScheduleForm] = useState(false);
   // Copy-and-schedule flow: seed the schedule form from an existing txn.
@@ -3900,7 +2894,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
       await api.deleteTransaction(detail.id);
       toast?.("Transaction deleted", "success");
       setDetail(null);
-      refreshAll();
+      refreshTxnMutation();
     } catch (e) {
       toast?.("Failed: " + (e.message || ""), "error");
     } finally { setDeleting(false); }
@@ -3924,7 +2918,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
       // (flag, note, receipt) without re-opening.
       setDetail({ ...detail, category: catEdit.newCategory });
       setCatEdit(null);
-      refreshAll();
+      refreshTxnMutation();
     } catch (e) {
       toast?.("Failed: " + (e.message || ""), "error");
     }
@@ -4082,7 +3076,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
       setShowAdd(false);
       setForm({ date: today, merchant: "", amount: "", category: "Other", account_id: "", note: "", sign: "out", check_number: "" });
       setPayeeHintApplied(null);
-      refreshAll();
+      refreshTxnMutation();
     } catch (e) {
       toast?.("Failed: " + (e.message || ""), "error");
     } finally { setAdding(false); }
@@ -4582,7 +3576,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
       {/* Transfer between accounts sheet */}
       <TransferSheet open={showTransfer} onClose={() => setShowTransfer(false)}
         accounts={accounts} theme={theme} darkMode={darkMode} toast={toast}
-        onSaved={() => { setShowTransfer(false); refreshAll(); }} />
+        onSaved={() => { setShowTransfer(false); refreshTxnMutation(); }} />
 
       {/* Transaction detail / delete sheet */}
       <Sheet open={!!detail} onClose={() => {
@@ -4750,9 +3744,9 @@ function TransactionsTab({ theme, darkMode, toast }) {
                     toast?.(val.trim() ? `Renamed to "${val.trim()}"` : "Rename cleared", "success");
                     // Update the sheet's copy of the merchant display name
                     // in place so the user can keep editing. The register
-                    // itself updates via refreshAll.
+                    // itself updates via refreshTxnMutation below.
                     setDetail({ ...detail, merchantDisplayName: val.trim() || null });
-                    refreshAll();
+                    refreshTxnMutation();
                   } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
                 }}
                 className={`w-full text-xs font-medium ${theme.textSubtle} hover:text-violet-500 py-2`}>
@@ -4855,7 +3849,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                               // wants to re-upload a corrected receipt
                               // right after deleting a bad one.
                               setDetail({ ...detail, hasAttachment: false });
-                              refreshAll();
+                              refreshTxnMutation();
                             } catch (e) {
                               toast?.("Failed: " + (e.message || ""), "error");
                             }
@@ -4886,7 +3880,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                         if (receiptState.url) URL.revokeObjectURL(receiptState.url);
                         const url = await api.fetchAttachment(detail.id);
                         setReceiptState({ url, loading: false, error: null, uploading: false });
-                        refreshAll();
+                        refreshTxnMutation();
                       } catch (e) {
                         setReceiptState(s => ({ ...s, uploading: false, error: e.message }));
                         toast?.("Upload failed: " + (e.message || ""), "error");
@@ -5044,7 +4038,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                                   // parent row still exists as a split
                                   // container; user might want to attach
                                   // a receipt or set a flag on it.
-                                  refreshAll();
+                                  refreshTxnMutation();
                                 } catch (e) {
                                   toast?.("Failed: " + (e.message || ""), "error");
                                 } finally { setSplitSaving(false); }
@@ -5125,7 +4119,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                       isTransfer: kind === "transfer" ? 1 : 0,
                       transferGroupId: kind === "transfer" ? detail.transferGroupId : null,
                     });
-                    refreshAll();
+                    refreshTxnMutation();
                   } catch (e) {
                     toast?.("Failed: " + (e.message || ""), "error");
                   }
@@ -5186,7 +4180,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                         await api.updateTransaction(detail.id, { is_deductible: v });
                         setDetail({ ...detail, isDeductible: v });
                         toast?.(v ? "Marked deductible" : "Removed deductible", "success");
-                        refreshAll();
+                        refreshTxnMutation();
                       } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
                     }} />
                 </div>
@@ -5224,7 +4218,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                         // so the user can also tweak flag / note / receipt
                         // right after adopting.
                         setDetail({ ...detail, isScheduled: false });
-                        refreshAll();
+                        refreshTxnMutation();
                       } catch (e) {
                         toast?.("Failed: " + (e.message || ""), "error");
                       }
@@ -5248,7 +4242,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                       try {
                         await api.updateTransaction(detail.id, { exclude_from_budget_income: val });
                         setDetail({ ...detail, excludeFromBudgetIncome: val });
-                        refreshAll();
+                        refreshTxnMutation();
                         toast?.(val ? "Excluded from budget income" : "Counted in budget income", "success");
                       } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
                     }}
@@ -5275,7 +4269,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                       try {
                         await api.updateTransaction(detail.id, { budget_expected_income: val });
                         setDetail({ ...detail, budgetExpectedIncome: val });
-                        refreshAll();
+                        refreshTxnMutation();
                         toast?.(val ? "Included in expected income" : "Removed from expected income", "success");
                       } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
                     }}
@@ -5303,7 +4297,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                           await api.updateTransaction(detail.id, { flag_color: c });
                           toast?.(c ? `Flagged ${c}` : "Flag cleared", "success");
                           setDetail({ ...detail, flagColor: c });
-                          refreshAll();
+                          refreshTxnMutation();
                         } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
                       }}
                       className={`w-7 h-7 rounded-full border-2 flex items-center justify-center ${
@@ -5336,7 +4330,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                       ...detail,
                       voidedAt: detail.voidedAt ? null : new Date().toISOString(),
                     });
-                    refreshAll();
+                    refreshTxnMutation();
                   } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
                 }}
                 className={`w-full py-3 rounded-xl text-sm font-semibold border ${theme.border} ${theme.surface} ${detail.voidedAt ? "text-emerald-500 hover:bg-emerald-500/10" : "text-amber-500 hover:bg-amber-500/10"} flex items-center justify-center gap-2`}>
@@ -5365,7 +4359,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
         accounts={accounts}
         theme={theme} darkMode={darkMode}
         toast={toast}
-        onSaved={refreshAll}
+        onSaved={refreshTxnMutation}
       />
 
       {/* Schedule form — new scheduled row, or a copy-and-schedule seeded
@@ -5378,7 +4372,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
         catList={catList}
         theme={theme} darkMode={darkMode}
         toast={toast}
-        onSaved={() => { setShowScheduleForm(false); setCopyFrom(null); loadScheduled(); refreshAll(); }}
+        onSaved={() => { setShowScheduleForm(false); setCopyFrom(null); loadScheduled(); refreshTxnMutation(); }}
       />
     </div>
   );
@@ -5670,18 +4664,7 @@ function NotifRow({ theme, darkMode, emailOn, label, hint, checked, onToggle, ch
 // having it nested inside SettingsPanel earlier is what caused the
 // "Toggle is not defined" crash when Settings mounted after NotifRow
 // was moved to module scope.
-function Toggle({ checked, onChange, disabled, darkMode }) {
-  return (
-    <button type="button" onClick={() => !disabled && onChange(!checked)}
-      disabled={disabled}
-      className={`relative w-11 h-6 rounded-full transition-colors flex-shrink-0 ${
-        disabled ? "opacity-50 cursor-not-allowed" : ""
-      } ${checked ? "bg-violet-500" : darkMode ? "bg-slate-700" : "bg-slate-300"}`}>
-      <motion.div animate={{ x: checked ? 20 : 0 }} transition={{ type: "spring", damping: 25, stiffness: 500 }}
-        className="absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-sm" />
-    </button>
-  );
-}
+// Toggle extracted to components/primitives.jsx — bit-identical.
 
 function PaystubSection({
   title, sectionKey, subtotal, rows = [], accounts = [],
@@ -6814,523 +5797,17 @@ function ActionParamsEditor({ kind, params, onPatch, catList = [], accounts = []
 }
 
 // ─── Budgets Tab ──────────────────────────────────────────────────────────────
-const WEEK_DAY_NAMES = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
-
-// Period option list for the income/credit tracker sheets. weekStart is the
-// user-configured first day of the week (0=Sun … 6=Sat); the weekly option's
-// subtitle reflects it so "Weekly · Resets every Tuesday" stays accurate when
-// the user picks a non-Sunday start day in Settings.
-function getBudgetPeriods(weekStart = 0) {
-  const dayName = WEEK_DAY_NAMES[((Number(weekStart) || 0) % 7 + 7) % 7];
-  return [
-    { id: "weekly",      label: "Weekly",       desc: `Resets every ${dayName}` },
-    { id: "biweekly",    label: "Bi-weekly",    desc: "Resets every 2 weeks" },
-    { id: "semimonthly", label: "Twice a month",desc: "Resets on the 1st & 15th" },
-    { id: "monthly",     label: "Monthly",      desc: "Resets on the 1st" },
-    { id: "yearly",      label: "Yearly",       desc: "Resets January 1" },
-    { id: "custom",      label: "Custom…",      desc: "Choose your own interval" },
-  ];
-}
-// Back-compat alias for the few places that just need labels (no day-name
-// in subtitles). Kept as a constant so existing fmtPeriodLabel etc. don't
-// need to thread weekStart through.
-const BUDGET_PERIODS = getBudgetPeriods(0);
-
-function fmtPeriodLabel(period, days) {
-  if (period === "custom" && days) return `Every ${days}d`;
-  return BUDGET_PERIODS.find(p => p.id === period)?.label || "Monthly";
-}
-
-// Cadence phrase for "Resets ___" sentences (lowercase, grammatical).
-// The previous `.replace("ly", " ly")` trick produced "week ly" / "month ly".
-const PERIOD_CADENCE = {
-  weekly: "weekly",
-  biweekly: "every 2 weeks",
-  semimonthly: "on the 1st & 15th",
-  monthly: "monthly",
-  yearly: "yearly",
-};
-function fmtCadence(period, days) {
-  if (period === "custom" && days) {
-    return `every ${days} day${Number(days) === 1 ? "" : "s"}`;
-  }
-  return PERIOD_CADENCE[period] || "monthly";
-}
+// Budget-period formatters (getBudgetPeriods / fmtPeriodLabel / fmtCadence)
+// were extracted to utils/format.js — behavior is bit-identical. They're
+// imported at the top of this file alongside the currency formatters.
 
 // ── Income tracker card (pinned at top, always shown) ───────────────────────
 // `readOnly` (true when the user is viewing a past period) disables the
 // tap-to-configure action and hides the "tap to change" hint, so period
 // settings can't be edited while reviewing history.
-function IncomeTracker({ tracker, theme, darkMode, onConfigure, readOnly = false }) {
-  const total = Number(tracker?.total || 0);
-  const period = tracker?.period || "monthly";
-  return (
-    <motion.button
-      whileTap={readOnly ? undefined : { scale: 0.99 }}
-      onClick={readOnly ? undefined : onConfigure}
-      disabled={readOnly}
-      className={`w-full text-left relative rounded-2xl bg-gradient-to-br from-violet-500 to-violet-700 p-5 text-white shadow-sm shadow-violet-500/30 overflow-hidden ${readOnly ? "cursor-default" : ""}`}>
-      <div className="flex items-start justify-between">
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-[0.14em] opacity-90 flex items-center gap-1.5">
-            <ArrowUpRight className="w-3.5 h-3.5 rotate-180" /> Income
-          </div>
-          <div className="text-3xl font-bold mt-1 tracking-tight private-amount" tabIndex={0}>
-            <AnimatedNumber value={total} format={fmt} duration={0.6} />
-          </div>
-          <div className="text-xs opacity-85 mt-1">
-            {fmtPeriodLabel(period, tracker?.periodDays)}{!readOnly && " · tap to change"}
-          </div>
-        </div>
-        <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center">
-          <DollarSign className="w-5 h-5" />
-        </div>
-      </div>
-    </motion.button>
-  );
-}
-
-// ── Credit usage tracker (only when credit accounts exist) ─────────────────
-// `readOnly` (true when the user is viewing a past period) disables the
-// tap-to-configure action and hides the "tap to change" hint.
-function CreditTracker({ tracker, theme, darkMode, onConfigure, readOnly = false }) {
-  const total = Number(tracker?.total || 0);
-  const period = tracker?.period || "monthly";
-  return (
-    <motion.button
-      whileTap={readOnly ? undefined : { scale: 0.99 }}
-      onClick={readOnly ? undefined : onConfigure}
-      disabled={readOnly}
-      className={`w-full text-left ${theme.surface} border ${theme.border} rounded-2xl p-5 ${readOnly ? "cursor-default" : ""}`}>
-      <div className="flex items-start justify-between">
-        <div className="min-w-0">
-          <div className={`text-[11px] font-semibold uppercase tracking-[0.14em] ${theme.textSubtle} flex items-center gap-1.5`}>
-            <CreditCard className="w-3.5 h-3.5" /> Credit Card Usage
-          </div>
-          <div className="text-2xl font-bold mt-1 tracking-tight text-rose-500 private-amount" tabIndex={0}>
-            <AnimatedNumber value={total} format={fmt} duration={0.6} />
-          </div>
-          <div className={`text-xs ${theme.textSubtle} mt-1`}>
-            {fmtPeriodLabel(period, tracker?.periodDays)}{!readOnly && " · tap to change"}
-          </div>
-          {tracker?.cards?.length > 1 && (
-            <div className="flex flex-wrap gap-1.5 mt-3">
-              {tracker.cards.map(c => (
-                <div key={c.accountId}
-                  className={`text-[10px] font-semibold px-2 py-1 rounded-full ${darkMode ? "bg-rose-500/10 text-rose-400" : "bg-rose-50 text-rose-600"}`}>
-                  <span className="private-name" tabIndex={0}>{c.accountName}</span>: <span className="private-amount" tabIndex={0}>{fmtShort(c.used)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-        <div className={`w-10 h-10 rounded-full flex items-center justify-center ${darkMode ? "bg-rose-500/15 text-rose-400" : "bg-rose-50 text-rose-500"}`}>
-          <CreditCard className="w-5 h-5" />
-        </div>
-      </div>
-    </motion.button>
-  );
-}
-
-// ── Zero-budget summary at bottom (Feature 6) ──────────────────────────────
-// Three stacked bars:
-//   1. Current income (green) — money that has actually landed this period
-//   2. Expected income (violet) — sum of scheduled income marked
-//      `budget_expected_income` (hidden if 0)
-//   3. Usage — allocated ÷ basis, where basis = expected when > 0, else
-//      current. Always visible.
-// The "remaining to budget" pill and the zero-balanced indicator both key
-// on `basis`, so the same fallback applies to the slider math.
-function ZeroBudgetSummary({ zb, theme, darkMode }) {
-  if (!zb) return null;
-  const income = Number(zb.income || 0);
-  const expected = Number(zb.expected || 0);
-  const allocated = Number(zb.allocated || 0);
-  // Actual dollars spent across all category budgets this period.
-  // Distinct from `allocated` — allocated is the sum of budget CAPS,
-  // spent is what's actually left the accounts. Drives the "Budget
-  // usage" bar so 100% means "you've hit your income", not "you've
-  // planned to hit it".
-  const spent = Number(zb.spent || 0);
-  // Basis: expected wins when the user has scheduled any income, else
-  // current income takes over so the slider still means something on a
-  // brand-new setup.
-  const basis = expected > 0 ? expected : income;
-  const remaining = basis - allocated;
-  const balanced = Math.abs(remaining) < 1;
-  const usagePct = basis > 0 ? Math.min(200, (spent / basis) * 100) : 0;
-  const usageOver = usagePct > 100;
-
-  return (
-    <div className={`${theme.surface} border ${theme.border} rounded-2xl p-4 mt-2 space-y-3`}>
-      <div className="flex items-center justify-between">
-        <div className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider`}>
-          Zero-based budget
-        </div>
-        {balanced ? (
-          <div className="text-[11px] font-semibold text-emerald-500 flex items-center gap-1">
-            <Check className="w-3 h-3" /> Fully allocated
-          </div>
-        ) : remaining > 0 ? (
-          <div className="text-[11px] font-semibold text-amber-500 private-amount" tabIndex={0}>
-            {fmt(remaining)} left to budget
-          </div>
-        ) : (
-          <div className="text-[11px] font-semibold text-rose-500 private-amount" tabIndex={0}>
-            {fmt(Math.abs(remaining))} over-allocated
-          </div>
-        )}
-      </div>
-
-      {/* Allocation bar — how much of your current income is planned
-          for. The bar fills up as you allocate. Emerald when the
-          allocation lands at ≤ income (the ZBB ideal — "fully
-          allocated" reads GREEN, not red). Rose only when you've
-          allocated MORE than you actually earn. */}
-      {(() => {
-        const overIncome = income > 0 && allocated > income;
-        const incomeFillPct = income > 0
-          ? Math.min(100, (allocated / income) * 100)
-          : 0;
-        return (
-          <div>
-            <div className="flex items-center justify-between text-[11px] mb-1">
-              <div className="flex items-center gap-1 font-semibold text-emerald-500">
-                <span className="w-2 h-2 rounded-full bg-emerald-500" /> Current income
-              </div>
-              <div className="private-amount" tabIndex={0}>
-                {fmt(allocated)} <span className={theme.textSubtle}>/ {fmt(income)}</span>
-              </div>
-            </div>
-            <div className={`relative h-2 rounded-full overflow-hidden ${darkMode ? "bg-slate-800" : "bg-slate-100"}`}>
-              <motion.div initial={{ width: 0 }} animate={{ width: `${incomeFillPct}%` }}
-                transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
-                className={`absolute inset-y-0 left-0 ${overIncome ? "bg-rose-500" : "bg-emerald-500"}`} />
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Expected income bar — only when the user scheduled anything.
-          Same fill semantics: violet when allocated <= expected (fine),
-          rose when the allocation overshoots expected. */}
-      {expected > 0 && (() => {
-        const overExpected = allocated > expected;
-        const expectedFillPct = expected > 0
-          ? Math.min(100, (allocated / expected) * 100)
-          : 0;
-        return (
-          <div>
-            <div className="flex items-center justify-between text-[11px] mb-1">
-              <div className="flex items-center gap-1 font-semibold text-violet-500">
-                <span className="w-2 h-2 rounded-full bg-violet-500" /> Expected income
-              </div>
-              <div className="private-amount" tabIndex={0}>
-                {fmt(allocated)} <span className={theme.textSubtle}>/ {fmt(expected)}</span>
-              </div>
-            </div>
-            <div className={`relative h-2 rounded-full overflow-hidden ${darkMode ? "bg-slate-800" : "bg-slate-100"}`}>
-              <motion.div initial={{ width: 0 }} animate={{ width: `${expectedFillPct}%` }}
-                transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
-                className={`absolute inset-y-0 left-0 ${overExpected ? "bg-rose-500" : "bg-violet-500"}`} />
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Usage — always shown; capped to 200% width so wildly over-budget
-          setups still render without stretching layout. */}
-      <div>
-        <div className="flex items-center justify-between text-[11px] mb-1">
-          <div className={`font-semibold ${usageOver ? "text-rose-500" : theme.textSubtle}`}>
-            Budget usage
-          </div>
-          <div className={`font-semibold ${usageOver ? "text-rose-500" : theme.textSubtle} private-amount`} tabIndex={0}>
-            {Math.round(usagePct)}% of {expected > 0 ? "expected" : "current"} income
-          </div>
-        </div>
-        <div className={`relative h-1.5 rounded-full overflow-hidden ${darkMode ? "bg-slate-800" : "bg-slate-100"}`}>
-          <motion.div initial={{ width: 0 }} animate={{ width: `${Math.min(100, usagePct)}%` }}
-            transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
-            className={`absolute inset-y-0 left-0 ${usageOver ? "bg-rose-500" : "bg-violet-500"}`} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ── Suggested category chips (Feature 2) ───────────────────────────────────
-function SuggestionChips({ suggestions, onPick, theme, darkMode }) {
-  if (!suggestions || suggestions.length === 0) return null;
-  return (
-    <div>
-      <div className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider flex items-center gap-1.5 mb-2`}>
-        <Sparkles className="w-3 h-3 text-amber-500" /> Suggested
-      </div>
-      <div className="flex flex-wrap gap-1.5">
-        {suggestions.map(s => {
-          const Icon = CAT_ICONS[s.category] || Briefcase;
-          const color = CAT_COLORS[s.category] || "#64748b";
-          return (
-            <button type="button" key={s.category} onClick={() => onPick(s.category)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold border ${theme.border} ${theme.hover}`}>
-              <Icon className="w-3.5 h-3.5" style={{ color }} />
-              {s.category}
-              <span className={`${theme.textSubtle} font-medium`}>· {fmtShort(s.total)}</span>
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-// ── Budget history dropdown ────────────────────────────────────────────────
-// Sits to the left of "+ New Budget". Shows past period reset dates. Picking
-// a past period switches the Budgets tab into a read-only "what was this
-// period's outcome" view.
-function BudgetHistoryDropdown({ theme, darkMode, history, open, onOpen, onClose,
-                                historyIndex, onPick }) {
-  const ref = useRef(null);
-  useEffect(() => {
-    if (!open) return;
-    const h = e => { if (ref.current && !ref.current.contains(e.target)) onClose(); };
-    document.addEventListener("mousedown", h);
-    return () => document.removeEventListener("mousedown", h);
-  }, [open, onClose]);
-
-  const fmtRange = (s, e) => {
-    const d1 = new Date(s), d2 = new Date(e);
-    const sameYear = d1.getFullYear() === d2.getFullYear();
-    const opt = (full) => ({ month: "short", day: "numeric", year: full ? "numeric" : undefined });
-    return `${d1.toLocaleDateString(undefined, opt(false))} – ${d2.toLocaleDateString(undefined, opt(!sameYear))}`;
-  };
-
-  const activeLabel = historyIndex === null || !history
-    ? "Current period"
-    : history[historyIndex]?.isCurrent
-      ? "Current period"
-      : `Past · ${fmtRange(history[historyIndex].periodStart, history[historyIndex].periodEnd)}`;
-
-  return (
-    <div ref={ref} className="relative">
-      <motion.button whileTap={{ scale: 0.96 }}
-        onClick={() => (open ? onClose() : onOpen())}
-        className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border ${theme.border} ${theme.surface} text-xs font-medium`}>
-        <Calendar className="w-3.5 h-3.5" />
-        <span className="hidden sm:inline truncate max-w-[180px]">{activeLabel}</span>
-        <span className="sm:hidden">History</span>
-        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? "rotate-180" : ""}`} />
-      </motion.button>
-
-      <AnimatePresence>
-        {open && (
-          <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            className={`absolute left-0 mt-2 w-72 z-30 ${theme.surface} border ${theme.border} rounded-xl shadow-xl overflow-hidden`}>
-            <div className={`px-3 py-2 border-b ${theme.border} text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider`}>
-              Budget periods
-            </div>
-            {!history ? (
-              <div className={`px-3 py-4 text-xs ${theme.textSubtle} text-center`}>Loading…</div>
-            ) : (() => {
-              // Hide PAST periods that had zero budgets — navigating to one
-              // currently triggers a framer-motion projection-corruption bug
-              // (empty displayBudgets unmounts Reorder.Group, blanking
-              // motion components on every other tab). Users with periods
-              // that pre-date their first budget create can have many
-              // empty past entries; without this filter the dropdown is
-              // mostly landmines. The current period is always shown
-              // regardless, since that's the active view, not a navigation
-              // target.
-              const visible = history
-                .map((p, idx) => ({ p, idx }))
-                .filter(({ p }) => p.isCurrent || p.budgets.length > 0);
-              if (visible.length === 0) {
-                return (
-                  <div className={`px-3 py-4 text-xs ${theme.textSubtle} text-center`}>No periods yet</div>
-                );
-              }
-              return (
-                <div className="max-h-80 overflow-y-auto py-1">
-                  {/* Current first (last in array since chronological).
-                      Iterate over the filtered set but keep each entry's
-                      ORIGINAL index so onPick still maps to the right
-                      slot in BudgetsTab's history[] state. */}
-                  {visible.slice().reverse().map(({ p, idx }) => {
-                    const isPicked = historyIndex === idx
-                      || (historyIndex === null && p.isCurrent);
-                    return (
-                      <button key={p.periodStart} onClick={() => onPick(p.isCurrent ? null : idx)}
-                        className={`w-full text-left px-3 py-2 ${theme.hover} flex items-center justify-between gap-2 ${isPicked ? "bg-violet-500/10" : ""}`}>
-                        <div className="min-w-0">
-                          <div className={`text-sm font-medium ${isPicked ? "text-violet-500" : ""}`}>
-                            {p.isCurrent ? "Current" : fmtRange(p.periodStart, p.periodEnd)}
-                          </div>
-                          <div className={`text-[10px] ${theme.textSubtle}`}>
-                            Income <span className="private-amount" tabIndex={0}>{fmt(p.income)}</span> · {p.budgets.length} budget{p.budgets.length !== 1 ? "s" : ""}
-                          </div>
-                        </div>
-                        {isPicked && <Check className="w-4 h-4 text-violet-500 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            })()}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-// ── Single budget card (used inside Reorder.Item) ──────────────────────────
-function BudgetCard({ b, theme, darkMode, onEdit, onDelete, reorderLocked,
-                     expanded, transactions, onToggleExpand, readOnly = false }) {
-  // Effective cap folds in any rollover_credit set by an automation rule
-  // (rollover_unused_budget, seasonal_bump, move_budget_slack). Falls
-  // back to `amount` for older server responses that don't send it, and
-  // for historical snapshots (history view doesn't track rollover).
-  const rolloverCredit = Number(b.rolloverCredit) || 0;
-  const effectiveCap = Number(b.effectiveAmount)
-    || Number(b.amount) + rolloverCredit
-    || Number(b.amount);
-  const pct = Math.min(100, (Number(b.spent) / effectiveCap) * 100);
-  const over = pct >= 100;
-  const isCardBudget = !!b.accountId;
-  const displayName = isCardBudget ? (b.accountName || "Credit Card") : b.category;
-  const Icon = isCardBudget ? CreditCard : (CAT_ICONS[b.category] || Briefcase);
-  const color = isCardBudget ? "#f43f5e" : (CAT_COLORS[b.category] || "#64748b");
-
-  const stopDrag = { onPointerDown: e => e.stopPropagation() };
-  const loading = transactions === "loading";
-  const txns = Array.isArray(transactions) ? transactions : [];
-
-  return (
-    <div className={`${theme.surface} border ${theme.border} rounded-2xl overflow-hidden`}>
-      <div className="p-5">
-        <div className="flex items-start justify-between mb-3 gap-2">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0" style={{ backgroundColor: `${color}20` }}>
-              <Icon className="w-4 h-4" style={{ color }} />
-            </div>
-            <div className="min-w-0">
-              <div className="font-semibold text-sm truncate">{displayName}</div>
-              <div className={`text-[11px] ${theme.textSubtle} mt-0.5`}>
-                {fmtPeriodLabel(b.period, b.period_days)}
-                {isCardBudget && <span className="text-rose-500"> · Card usage</span>}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1 flex-shrink-0">
-            {!readOnly && (
-              <>
-                <button {...stopDrag} onClick={onEdit}
-                  className={`p-1.5 rounded-lg ${theme.hover} ${theme.textSubtle}`}
-                  title="Edit budget">
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-                <button {...stopDrag} onClick={onDelete}
-                  className={`p-1.5 rounded-lg ${theme.hover} text-rose-500`}
-                  title="Delete budget">
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
-            {!reorderLocked && !readOnly && (
-              <div className={`p-1 ${theme.textSubtle}`} title="Drag to reorder">
-                <GripVertical className="w-4 h-4" />
-              </div>
-            )}
-          </div>
-        </div>
-        <div className={`flex justify-between text-sm mb-2 ${theme.textMuted}`}>
-          <span>{fmt(b.spent)}</span>
-          <span className="font-medium">
-            {fmt(effectiveCap)}
-            {Math.abs(rolloverCredit) >= 0.01 && (
-              <span className={`ml-1 text-[10px] font-semibold uppercase tracking-wider ${
-                rolloverCredit > 0
-                  ? (darkMode ? "text-indigo-400" : "text-indigo-600")
-                  : (darkMode ? "text-rose-400" : "text-rose-600")
-              }`} title={rolloverCredit > 0
-                ? `+${fmt(rolloverCredit)} added by an automation rule this period`
-                : `${fmt(rolloverCredit)} shifted out by an automation rule`}>
-                {rolloverCredit > 0 ? "+" : ""}{fmt(rolloverCredit)}
-              </span>
-            )}
-          </span>
-        </div>
-        <ProgressBar value={pct} color={over ? "bg-rose-500" : pct > 80 ? "bg-amber-500" : "bg-emerald-500"} darkMode={darkMode} />
-        <div className="flex items-center justify-between mt-1.5">
-          {over
-            ? <div className="text-xs text-rose-500 font-medium">Over by {fmt(Number(b.spent) - effectiveCap)}</div>
-            : <div className={`text-xs ${theme.textSubtle}`}>{fmt(effectiveCap - Number(b.spent))} left</div>
-          }
-          {/* Show-transactions toggle */}
-          <button {...stopDrag} onClick={onToggleExpand}
-            className={`flex items-center gap-1 text-[11px] font-medium ${theme.textSubtle} hover:text-violet-500`}>
-            {expanded ? "Hide" : "Show"} transactions
-            <ChevronRight className={`w-3 h-3 transition-transform ${expanded ? "rotate-90" : ""}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* Expanded transactions list (Feature 1) */}
-      <AnimatePresence initial={false}>
-        {expanded && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className={`border-t ${theme.border} overflow-hidden`}>
-            {loading ? (
-              <div className={`px-5 py-4 text-xs ${theme.textSubtle} text-center`}>Loading…</div>
-            ) : txns.length === 0 ? (
-              <div className={`px-5 py-4 text-xs ${theme.textSubtle} text-center`}>
-                No transactions in this period yet.
-              </div>
-            ) : (
-              <div className={`divide-y ${theme.divide} max-h-72 overflow-y-auto`}>
-                {txns.map(t => {
-                  const TIcon = CAT_ICONS[t.category] || Briefcase;
-                  const tColor = CAT_COLORS[t.category] || "#64748b";
-                  return (
-                    <div key={t.id} className="flex items-center gap-3 px-5 py-2.5">
-                      <div className={`w-8 h-8 rounded-full flex-shrink-0 flex items-center justify-center ${darkMode ? "bg-slate-800" : "bg-slate-100"}`}>
-                        <TIcon className="w-3.5 h-3.5" style={{ color: tColor }} />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <div className="font-medium text-xs truncate">{t.merchant}</div>
-                          <PendingPill pending={t.pending} darkMode={darkMode} size="xs" />
-                          {t.isCredit && (
-                            <span
-                              className={`flex-shrink-0 px-1.5 py-[1px] rounded-full text-[9px] font-semibold uppercase tracking-wider ${darkMode ? "bg-rose-500/20 text-rose-300" : "bg-rose-100 text-rose-600"}`}
-                              title="This row is on a credit-card account. It counts toward this budget because 'Include credit-card transactions in category budgets' is on in Settings."
-                            >
-                              Credit
-                            </span>
-                          )}
-                        </div>
-                        <div className={`text-[10px] ${theme.textSubtle}`}>{t.date} · <span className="private-name" tabIndex={0}>{t.accountName || "—"}</span></div>
-                      </div>
-                      <div className="font-semibold text-xs flex-shrink-0 private-amount" tabIndex={0}>
-                        −{fmt(Math.abs(Number(t.amount)))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
+// IncomeTracker + CreditTracker + ZeroBudgetSummary + SuggestionChips +
+// BudgetHistoryDropdown + BudgetCard extracted to features/budgets.jsx.
+// BudgetsTab (the sole consumer) was moved with them.
 
 // ─── PDF Export Dropdown ─────────────────────────────────────────────────────
 // Replaces the old single "Export full report" button. Click to open a
@@ -8382,14 +6859,8 @@ const BILL_CYCLES = [
   { id: "custom",       label: "Custom (every N days)" },
 ];
 
-function daysBetween(fromIso, toIso) {
-  if (!fromIso || !toIso) return null;
-  const [ay, am, ad] = fromIso.slice(0, 10).split("-").map(Number);
-  const [by, bm, bd] = toIso.slice(0, 10).split("-").map(Number);
-  const a = new Date(ay, am - 1, ad);
-  const b = new Date(by, bm - 1, bd);
-  return Math.round((b - a) / (24 * 3600 * 1000));
-}
+// daysBetween extracted to utils/format.js (local-midnight-safe
+// calendar diff) — behavior identical, import at top of file.
 
 function BillsTab({ theme, darkMode, toast }) {
   const { accounts, categories } = useData();
@@ -8810,780 +7281,19 @@ function defaultBillForm() {
   };
 }
 
-function BudgetsTab({ theme, darkMode, toast }) {
-  const { user: authUser } = useAuth();
-  // weekStart drives the tracker sheet's "Weekly · Resets every Xday" subtitle.
-  const trackerPeriods = useMemo(
-    () => getBudgetPeriods(Number(authUser?.week_start) || 0),
-    [authUser?.week_start]
-  );
-  const { budgets, categories, accounts, trackers, budgetSuggestions, refreshAll } = useData();
-  const [showAdd, setShowAdd] = useState(false);           // Add/Edit budget sheet
-  const [editing, setEditing] = useState(null);            // budget being edited, or null
-  const [adding, setAdding] = useState(false);
-  const [trackerSheet, setTrackerSheet] = useState(null);  // {kind: 'income'|'credit', ...} or null
-  const [savingTracker, setSavingTracker] = useState(false);
-  // Reorder is LOCKED by default — user toggles the lock icon to allow drag.
-  // Prevents accidental drags while scrolling on mobile.
-  const [reorderLocked, setReorderLocked] = useState(true);
-  // Per-budget transactions expand state (Feature 1)
-  const [expandedId, setExpandedId] = useState(null);
-  const [budgetTxns, setBudgetTxns] = useState({}); // { [budgetId]: Transaction[] | "loading" }
-  // Invalidate cached per-budget transaction lists whenever the
-  // include_credit_in_budgets toggle flips — otherwise a user who
-  // turns it on mid-session keeps seeing the pre-toggle rows
-  // (without the rose Credit pill or the credit-account swipes).
-  useEffect(() => {
-    setBudgetTxns({});
-  }, [authUser?.include_credit_in_budgets]);
-  // Budget history (read-only past periods)
-  const [history, setHistory] = useState(null);      // [{periodStart, periodEnd, isCurrent, income, budgets:[...]}]
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyIndex, setHistoryIndex] = useState(null); // null = current; number = index into history
-  // Bounds-check historyIndex so a stale index (e.g. after history reloads
-  // with fewer entries) can't lock the UI into an empty read-only screen
-  // with no way back to the current period.
-  const viewingHistory =
-    historyIndex !== null
-    && Array.isArray(history)
-    && historyIndex >= 0
-    && historyIndex < history.length
-    && !history[historyIndex]?.isCurrent;
-  // Ordered LIST OF BUDGET IDS (not budget objects) for Reorder.Group.
-  //
-  // Why IDs, not objects: Reorder.Group tracks items via reference
-  // identity of the `values` array entries. When refreshAll re-fetches
-  // /budgets after a delete, EVERY budget object gets a fresh reference
-  // even if its contents are identical. Reorder.Group interpreted that
-  // as "all items are new" and remounted the entire Reorder.Item
-  // subtree, flooding framer-motion's global projection tracker. That
-  // corruption is what stuck motion.div's on other tabs at opacity:0
-  // after any budget delete — matches CLAUDE.md's documented failure
-  // mode but comes from a different mechanism than the empty-values
-  // case earlier fixes targeted.
-  //
-  // Primitive numbers have stable === across renders regardless of
-  // source, so the values array only changes when actual reorder /
-  // delete happens.
-  const [orderedIds, setOrderedIds] = useState(() => budgets.map(b => b.id));
-  // Sync from the server whenever the id-SET changes (add or delete),
-  // preserving the user's current drag order for surviving items.
-  useEffect(() => {
-    const serverIds = budgets.map(b => b.id);
-    setOrderedIds(prev => {
-      const serverSet = new Set(serverIds);
-      // Keep prior order for ids that still exist, then append any
-      // brand-new ones the server introduced.
-      const kept = prev.filter(id => serverSet.has(id));
-      const additions = serverIds.filter(id => !prev.includes(id));
-      const merged = [...kept, ...additions];
-      // Only trigger a re-render if the id sequence actually differs;
-      // otherwise we'd churn Reorder.Group's values array for no
-      // reason (the whole point of this refactor).
-      if (merged.length === prev.length && merged.every((id, i) => id === prev[i])) return prev;
-      return merged;
-    });
-  }, [budgets]);
-  const budgetsById = useMemo(
-    () => new Map((budgets || []).map(b => [b.id, b])),
-    [budgets]
-  );
-  // Materialised list — used for length checks, empty-state, zero-based
-  // summary math, etc. Filter is defensive against a stale id lingering
-  // in orderedIds for one render before the sync effect runs.
-  const ordered = useMemo(
-    () => orderedIds.map(id => budgetsById.get(id)).filter(Boolean),
-    [orderedIds, budgetsById]
-  );
-
-  // Once Reorder.Group has been mounted with items in this session, keep it
-  // mounted for the rest of the session even if the user deletes the last
-  // budget. Unmounting a populated Reorder.Group tears down framer-motion's
-  // global projection state and freezes motion components on every OTHER
-  // tab at opacity:0 — user reported exactly this after deleting the only
-  // budget on the current period. Mounting a Reorder.Group with empty
-  // values *from the start* has its own corruption pattern (7ceb435,
-  // reverted), which is why we still gate the initial mount on
-  // ordered.length > 0.
-  const hasMountedReorderRef = useRef(false);
-  if (ordered.length > 0) hasMountedReorderRef.current = true;
-  const keepReorderMounted = hasMountedReorderRef.current;
-
-  const [form, setForm] = useState({
-    kind: "category",
-    category: "",
-    custom: "",
-    accountId: "",
-    amount: "",
-    period: "monthly",
-    periodDays: 7,
-    periodStart: new Date().toISOString().slice(0, 10),
-  });
-
-  const isCustomCat = form.category === "__custom__";
-  const isCustomPeriod = form.period === "custom";
-  const isCC = form.kind === "creditcard";
-  const isEditing = !!editing;
-
-  const allCats = useMemo(() =>
-    (categories && categories.length > 0)
-      ? categories.map(c => c.name)
-      : Object.keys(CAT_COLORS),
-    [categories]
-  );
-
-  const creditCards = useMemo(() =>
-    accounts.filter(a => a.type === "credit"),
-    [accounts]
-  );
-
-  const resetForm = () => {
-    setEditing(null);
-    setForm({
-      kind: "category", category: "", custom: "", accountId: "",
-      amount: "", period: "monthly", periodDays: 7,
-      periodStart: new Date().toISOString().slice(0, 10),
-    });
-  };
-
-  const openEdit = (b) => {
-    setEditing(b);
-    setForm({
-      kind: b.accountId ? "creditcard" : "category",
-      category: b.category,
-      custom: "",
-      accountId: b.accountId ? String(b.accountId) : "",
-      amount: String(b.amount),
-      period: b.period || "monthly",
-      periodDays: b.period_days || 30,
-      periodStart: b.period_start
-        ? new Date(b.period_start).toISOString().slice(0, 10)
-        : new Date().toISOString().slice(0, 10),
-    });
-    setShowAdd(true);
-  };
-
-  const submit = async (e) => {
-    e.preventDefault();
-    setAdding(true);
-    try {
-      const payload = {
-        amount: Number(form.amount),
-        period: form.period,
-        period_start: isCustomPeriod ? form.periodStart : null,
-        period_days:  isCustomPeriod ? Number(form.periodDays) : null,
-      };
-      if (isEditing) {
-        await api.updateBudget(editing.id, payload);
-        toast?.("Budget updated", "success");
-      } else {
-        if (isCC) {
-          if (!form.accountId) { toast?.("Pick a credit card", "error"); return; }
-          const acct = accounts.find(a => String(a.id) === String(form.accountId));
-          payload.account_id = Number(form.accountId);
-          payload.category = `card:${acct?.name || form.accountId}`;
-        } else {
-          const finalCat = isCustomCat ? form.custom.trim() : form.category;
-          if (!finalCat) { toast?.("Pick a category", "error"); return; }
-          payload.category = finalCat;
-        }
-        await api.createBudget(payload);
-        toast?.("Budget created", "success");
-      }
-      setShowAdd(false);
-      resetForm();
-      refreshAll();
-    } catch (e) {
-      toast?.("Failed: " + (e.message || ""), "error");
-    } finally { setAdding(false); }
-  };
-
-  // Reorder receives the fresh order of IDs (Reorder.Group emits the
-  // new `values` array). Optimistic-set locally, persist to server.
-  const onReorder = async (nextIds) => {
-    setOrderedIds(nextIds);
-    try {
-      await api.reorderBudgets(nextIds);
-    } catch {
-      toast?.("Couldn't save order — refreshing", "error");
-      refreshAll();
-    }
-  };
-
-  // Budget delete now goes through a themed ConfirmDialog instead of
-  // window.confirm. The native browser confirm blends into the chrome
-  // and is easy to miss-click; an in-app modal makes it obvious that a
-  // destructive action is about to happen, and lets us spell out
-  // exactly what's preserved (history) vs lost (the live budget).
-  const [confirmDelete, setConfirmDelete] = useState(null); // budget object or null
-  // Holds the timeout scheduled by performDeleteBudget so we can cancel it
-  // if BudgetsTab unmounts before it fires. See the fire-site comment for
-  // why cancelling matters.
-  const refreshTimerRef = useRef(null);
-  useEffect(() => {
-    return () => {
-      if (refreshTimerRef.current) {
-        clearTimeout(refreshTimerRef.current);
-        refreshTimerRef.current = null;
-      }
-    };
-  }, []);
-  const [deletingBudget, setDeletingBudget] = useState(false);
-  const deleteBudget = (b) => setConfirmDelete(b);
-  const performDeleteBudget = async () => {
-    if (!confirmDelete) return;
-    setDeletingBudget(true);
-    const budgetId = confirmDelete.id;
-    try {
-      await api.deleteBudget(budgetId);
-      toast?.("Budget removed", "success");
-      // Optimistic local removal — Budgets tab shows N-1 items
-      // immediately without waiting for a refetch.
-      setOrderedIds(prev => prev.filter(id => id !== budgetId));
-      setConfirmDelete(null);
-      // Cancel any prior queued refresh (rapid multi-delete).
-      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
-      // Schedule the cross-tab data refresh, BUT cancel it if the user
-      // leaves Budgets before it fires (cleanup effect below). Rationale:
-      // the refresh cascade is 14 setState calls firing over ~500ms.
-      // If those land while a destination tab is mid-mount-animation,
-      // framer-motion 11.3 sometimes fails to commit its "hidden →
-      // visible" variant transition and leaves the motion.div's stuck
-      // at opacity:0 — the bug reproduced consistently every previous
-      // attempt tried to isolate. Cancelling on unmount trades stale
-      // data on other tabs (until the next natural refresh) for a
-      // guaranteed stable animation state. F5 fixes the staleness;
-      // no fix has fixed the freeze.
-      refreshTimerRef.current = setTimeout(() => {
-        refreshTimerRef.current = null;
-        refreshAll();
-      }, 400);
-    } catch (e) {
-      toast?.("Failed: " + (e.message || ""), "error");
-    } finally {
-      setDeletingBudget(false);
-    }
-  };
-
-  // Feature 1: tap a budget → see contributing transactions.
-  // Cache key includes the period so switching to a different history
-  // window for the same budget reloads instead of showing stale data.
-  const txCacheKey = (b) =>
-    `${b.id}__${b.__periodStart || "current"}__${b.__periodEnd || ""}`;
-  const toggleExpand = async (b) => {
-    const key = txCacheKey(b);
-    if (expandedId === b.id) {
-      setExpandedId(null);
-      return;
-    }
-    setExpandedId(b.id);
-    if (budgetTxns[key]) return; // cached for this budget+period
-    setBudgetTxns(prev => ({ ...prev, [key]: "loading" }));
-    try {
-      const params = (b.__periodStart && b.__periodEnd)
-        ? { periodStart: b.__periodStart, periodEnd: b.__periodEnd }
-        : {};
-      const rows = await api.getBudgetTransactions(b.id, params);
-      setBudgetTxns(prev => ({ ...prev, [key]: rows }));
-    } catch (e) {
-      setBudgetTxns(prev => ({ ...prev, [key]: [] }));
-      toast?.("Failed to load transactions: " + (e.message || ""), "error");
-    }
-  };
-
-  // Lazy-load history when the dropdown is opened the first time
-  const loadHistory = useCallback(async () => {
-    try {
-      const rows = await api.getBudgetHistory(12);
-      setHistory(rows);
-    } catch (e) {
-      toast?.("Failed to load history: " + (e.message || ""), "error");
-    }
-  }, [toast]);
-
-  // When history is selected (past period), derive the budget display rows from it.
-  // The cadence label is sourced from the income tracker (master period) so the
-  // card's "Weekly / Bi-weekly / Every Nd" subtitle matches what's actually
-  // driving the window — not a hard-coded "Monthly" default.
-  const historicalBudgets = useMemo(() => {
-    if (!viewingHistory || historyIndex === null) return null;
-    if (historyIndex < 0 || historyIndex >= (history?.length || 0)) return null;
-    const snap = history[historyIndex];
-    if (!snap) return null;
-    const masterPeriod = trackers?.income?.period || "monthly";
-    const masterDays   = trackers?.income?.periodDays || null;
-    return snap.budgets.map(b => ({
-      id: b.id, category: b.category, amount: b.amount,
-      accountId: b.accountId, accountName: b.accountName,
-      sortOrder: b.sortOrder, spent: b.spent,
-      period: masterPeriod, period_days: masterDays,
-      __periodStart: snap.periodStart, __periodEnd: snap.periodEnd, // for tx lookup
-    }));
-  }, [viewingHistory, historyIndex, history, trackers]);
-
-  // Reset expansion when switching periods so we don't show stale txns
-  useEffect(() => { setExpandedId(null); setBudgetTxns({}); }, [historyIndex]);
-
-  const saveTracker = async (e) => {
-    e.preventDefault();
-    if (!trackerSheet) return;
-    setSavingTracker(true);
-    try {
-      const k = trackerSheet.kind; // 'income' | 'credit'
-      const data = {
-        [`${k}_period`]: trackerSheet.period,
-        [`${k}_period_days`]: trackerSheet.period === "custom" ? Number(trackerSheet.periodDays) : null,
-        [`${k}_period_start`]: trackerSheet.period === "custom" ? trackerSheet.periodStart : null,
-      };
-      await api.updateTrackerSettings(data);
-      toast?.("Saved", "success");
-      setTrackerSheet(null);
-      refreshAll();
-    } catch (e) {
-      toast?.("Failed: " + (e.message || ""), "error");
-    } finally { setSavingTracker(false); }
-  };
-
-  const inputCls = `w-full px-3 py-2.5 ${theme.inputBg} border ${theme.border} rounded-xl text-sm focus:outline-none focus:border-violet-500`;
-
-  return (
-    <div className="space-y-3">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 min-w-0 flex-shrink">
-          {/* History dropdown */}
-          <BudgetHistoryDropdown
-            theme={theme} darkMode={darkMode}
-            history={history}
-            open={historyOpen}
-            onOpen={async () => {
-              if (!history) await loadHistory();
-              setHistoryOpen(true);
-            }}
-            onClose={() => setHistoryOpen(false)}
-            historyIndex={historyIndex}
-            onPick={(idx) => { setHistoryIndex(idx); setHistoryOpen(false); }}
-          />
-          <p className={`text-sm ${theme.textSubtle} min-w-0 truncate`}>
-            {viewingHistory ? (
-              <span className="font-semibold text-amber-500">
-                Viewing past period — read only
-              </span>
-            ) : (
-              <>
-                {budgets.length} budget{budgets.length !== 1 ? "s" : ""}
-                {budgets.length > 1 && !reorderLocked && (
-                  <span className="ml-1.5 text-violet-500 font-medium">· drag to reorder</span>
-                )}
-              </>
-            )}
-          </p>
-        </div>
-        <div className="flex items-center gap-2 flex-shrink-0">
-          {/* Lock / unlock reorder — disabled in history view */}
-          {budgets.length > 1 && (
-            <motion.button whileTap={{ scale: 0.92 }}
-              onClick={() => setReorderLocked(v => !v)}
-              disabled={viewingHistory}
-              title={viewingHistory ? "Locked — viewing past period"
-                    : reorderLocked ? "Unlock to reorder budgets" : "Lock to prevent reordering"}
-              className={`p-2 rounded-xl border ${theme.border} disabled:opacity-40 ${
-                reorderLocked || viewingHistory
-                  ? `${theme.surface} ${theme.textSubtle}`
-                  : (darkMode ? "bg-violet-500/15 text-violet-400 border-violet-500/40"
-                              : "bg-violet-50 text-violet-600 border-violet-200")
-              }`}>
-              {(reorderLocked || viewingHistory)
-                ? <Lock className="w-4 h-4" />
-                : <Unlock className="w-4 h-4" />
-              }
-            </motion.button>
-          )}
-          <motion.button whileTap={{ scale: 0.95 }}
-            onClick={() => { resetForm(); setShowAdd(true); }}
-            disabled={viewingHistory}
-            title={viewingHistory ? "Disabled — viewing past period" : ""}
-            className="bg-violet-500 hover:bg-violet-600 text-white px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-1.5 shadow-sm shadow-violet-500/30 disabled:opacity-40 disabled:cursor-not-allowed">
-            <Plus className="w-4 h-4" /> New Budget
-          </motion.button>
-        </div>
-      </div>
-
-      {/* Income tracker — pinned at top, always shown.
-          In history view: the displayed total swaps to the snapshot income
-          for the period being viewed (the value already returned by
-          GET /budgets/history and shown in the dropdown rows), and the
-          tap-to-configure action is disabled so the user can't accidentally
-          edit their period settings while reviewing the past. The period
-          label itself stays as the live master cadence — past income
-          snapshots were computed against the user's current cadence, so
-          that's still the accurate label for them. */}
-      <IncomeTracker
-        tracker={viewingHistory && history?.[historyIndex]
-          ? { ...trackers?.income, total: history[historyIndex].income }
-          : trackers?.income}
-        theme={theme} darkMode={darkMode}
-        readOnly={viewingHistory}
-        onConfigure={() => setTrackerSheet({
-          kind: "income",
-          period: trackers?.income?.period || "monthly",
-          periodDays: trackers?.income?.periodDays || 7,
-          // Use the user's STORED anchor (e.g. "every Tuesday from 2026-01-13"),
-          // not today. Without this the form would reset to today every open.
-          periodStart: trackers?.income?.periodAnchor || new Date().toISOString().slice(0, 10),
-        })} />
-
-      {/* Credit tracker — only if credit account(s) exist.
-          In history view we don't snapshot credit-card usage (out of scope
-          for budget history), so the displayed total stays as current live
-          usage. We still lock period editing to match the income tracker's
-          read-only behavior in past-period view. */}
-      {trackers?.credit && (
-        <CreditTracker tracker={trackers.credit} theme={theme} darkMode={darkMode}
-          readOnly={viewingHistory}
-          onConfigure={() => setTrackerSheet({
-            kind: "credit",
-            period: trackers.credit.period || "monthly",
-            periodDays: trackers.credit.periodDays || 7,
-            periodStart: trackers.credit.periodAnchor || new Date().toISOString().slice(0, 10),
-          })} />
-      )}
-
-      {/* Reorderable budgets — or read-only past period view.
-          ─────────────────────────────────────────────────────
-          The history view is rendered as a COMPLETELY SEPARATE subtree
-          of plain BudgetCards (no Reorder.Group involvement). The
-          current-period Reorder.Group below stays mounted with the same
-          `values={ordered}` prop the whole time and just gets CSS-hidden
-          when the user is in history view.
-
-          Why this matters: every previous structural attempt either
-          unmounted Reorder.Group (the original 7acf64a bug — leaves
-          orphan projection nodes in framer-motion's global tracker and
-          freezes motion components on other tabs at opacity:0), or
-          mounted it with empty values, or transitioned its `values`
-          from one set of object references to a totally different set
-          (current → historical), which framer-motion's projection
-          reconciler treats as a mass unmount+remount and corrupts state
-          the same way. This structure does none of those things:
-          Reorder.Group is invariant — same component, same `values`
-          identity, same children — across the whole BudgetsTab session.
-          It only unmounts when BudgetsTab itself unmounts on tab
-          switch.
-
-          The empty-state card for the CURRENT period (fresh user with
-          no budgets) is preserved as the safe original path —
-          Reorder.Group is simply not mounted in that case. Mounting
-          Reorder.Group with empty values from the start was its own
-          source of corruption in commit 7ceb435 (reverted), so we
-          keep the established "don't mount when ordered=[]" pattern. */}
-
-      {/* Current period empty state — shown when the user has never had a
-          budget in this session. Once Reorder.Group has mounted (keep-
-          mounted latch below), the empty state is rendered *inside* that
-          block instead so we don't have to tear down and rebuild the
-          motion tree when the user deletes their last budget. */}
-      {!viewingHistory && ordered.length === 0 && !keepReorderMounted && (
-        <div className={`${theme.surface} border-2 border-dashed ${darkMode ? "border-slate-700" : "border-slate-300"} rounded-2xl p-12 text-center`}>
-          <PieChartIcon className={`w-12 h-12 ${theme.textSubtle} mx-auto mb-3`} />
-          <p className={`${theme.textMuted} mb-4 text-sm`}>
-            No budgets yet. Track spending by category or cap credit-card usage.
-          </p>
-          <motion.button whileTap={{ scale: 0.97 }}
-            onClick={() => { resetForm(); setShowAdd(true); }}
-            className="bg-violet-500 text-white px-4 py-2 rounded-xl text-sm font-semibold">
-            Create your first budget
-          </motion.button>
-        </div>
-      )}
-
-      {/* Current period Reorder.Group. First-mounted only when ordered.length
-          becomes > 0; from then on it stays mounted for the session even if
-          the user deletes every budget — see hasMountedReorderRef above for
-          why. CSS-hidden while viewing history so its framer-motion
-          projection state is never disturbed mid-session. The `values`
-          prop is permanently `ordered` — history view does NOT rebind it. */}
-      {keepReorderMounted && (
-        <div className={viewingHistory ? "hidden" : ""}>
-          <LayoutGroup id="budgets-reorder">
-            <Reorder.Group axis="y"
-              values={orderedIds}
-              onReorder={onReorder}
-              className="space-y-3">
-              {orderedIds.map(id => {
-                const b = budgetsById.get(id);
-                if (!b) return null;
-                const lockDrag = reorderLocked;
-                return (
-                  <Reorder.Item key={id} value={id}
-                    dragListener={!lockDrag}
-                    whileDrag={{ scale: 1.02, zIndex: 50 }}
-                    className={lockDrag ? "" : "cursor-grab active:cursor-grabbing touch-none"}>
-                    <BudgetCard b={b} theme={theme} darkMode={darkMode}
-                      reorderLocked={lockDrag}
-                      readOnly={false}
-                      expanded={expandedId === b.id}
-                      transactions={budgetTxns[txCacheKey(b)]}
-                      onToggleExpand={() => toggleExpand(b)}
-                      onEdit={() => openEdit(b)}
-                      onDelete={() => deleteBudget(b)} />
-                  </Reorder.Item>
-                );
-              })}
-            </Reorder.Group>
-          </LayoutGroup>
-          {/* Post-delete empty state: Reorder.Group stays mounted (see
-              hasMountedReorderRef) but has no children. Show the CTA as a
-              sibling inside the same wrapper so the layout matches the
-              original empty-state placement without ever unmounting the
-              motion tree. */}
-          {ordered.length === 0 && !viewingHistory && (
-            <div className={`${theme.surface} border-2 border-dashed ${darkMode ? "border-slate-700" : "border-slate-300"} rounded-2xl p-12 text-center`}>
-              <PieChartIcon className={`w-12 h-12 ${theme.textSubtle} mx-auto mb-3`} />
-              <p className={`${theme.textMuted} mb-4 text-sm`}>
-                No budgets yet. Track spending by category or cap credit-card usage.
-              </p>
-              <motion.button whileTap={{ scale: 0.97 }}
-                onClick={() => { resetForm(); setShowAdd(true); }}
-                className="bg-violet-500 text-white px-4 py-2 rounded-xl text-sm font-semibold">
-                Create your first budget
-              </motion.button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* History view — plain BudgetCards in a regular div, completely
-          outside Reorder.Group. With the adeaaa9 dropdown filter, the
-          user can't navigate to an empty past period, so historicalBudgets
-          is always populated here. Defensive `.length > 0` guard just in
-          case some edge case slips through. */}
-      {viewingHistory && (historicalBudgets || []).length > 0 && (
-        <div className="space-y-3">
-          {historicalBudgets.map(b => (
-            <BudgetCard key={b.id} b={b} theme={theme} darkMode={darkMode}
-              reorderLocked={true}
-              readOnly={true}
-              expanded={expandedId === b.id}
-              transactions={budgetTxns[txCacheKey(b)]}
-              onToggleExpand={() => toggleExpand(b)} />
-          ))}
-        </div>
-      )}
-
-      {/* Zero-budget summary — mirrors the income tracker. In history view,
-          income comes from the snapshot and allocated is the sum of the
-          snapshotted budget caps for that period, so the bar reflects the
-          past balance rather than today's. */}
-      <ZeroBudgetSummary
-        zb={viewingHistory && history?.[historyIndex]
-          ? (() => {
-              const snap = history[historyIndex];
-              const income = Number(snap.income || 0);
-              const allocated = (snap.budgets || [])
-                .reduce((s, b) => s + Number(b.amount || 0), 0);
-              return { income, allocated, remaining: income - allocated };
-            })()
-          : trackers?.zeroBudget}
-        theme={theme} darkMode={darkMode} />
-
-      {/* Tracker period sheet */}
-      <Sheet open={!!trackerSheet} onClose={() => setTrackerSheet(null)}
-        title={trackerSheet?.kind === "income" ? "Income Tracker" : "Credit Tracker"} theme={theme}>
-        {trackerSheet && (
-          <form onSubmit={saveTracker} className="space-y-4">
-            <p className={`text-xs ${theme.textSubtle}`}>
-              {trackerSheet.kind === "income"
-                ? "Tracks the sum of positive transactions (income) over the period below."
-                : "Tracks the total expenses across all your credit cards over the period below."}
-            </p>
-            <div>
-              <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider block mb-1.5`}>Reset every</label>
-              <div className="grid grid-cols-2 gap-2">
-                {trackerPeriods.map(p => {
-                  const active = trackerSheet.period === p.id;
-                  return (
-                    <button type="button" key={p.id} onClick={() => setTrackerSheet({ ...trackerSheet, period: p.id })}
-                      className={`px-3 py-2 rounded-xl text-xs font-semibold text-left border transition ${
-                        active
-                          ? (darkMode ? "border-violet-500 bg-violet-500/10 text-violet-400" : "border-violet-500 bg-violet-50 text-violet-700")
-                          : `${theme.border} ${theme.textMuted}`
-                      }`}>
-                      <div>{p.label}</div>
-                      <div className={`text-[10px] font-normal mt-0.5 ${active ? "" : theme.textSubtle}`}>{p.desc}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            {trackerSheet.period === "custom" && (
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider block mb-1.5`}>Every N days</label>
-                  <input type="number" min="1" step="1" required value={trackerSheet.periodDays}
-                    onChange={e => setTrackerSheet({ ...trackerSheet, periodDays: e.target.value })}
-                    className={inputCls} />
-                </div>
-                <div>
-                  <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider block mb-1.5`}>Starting on</label>
-                  <input type="date" required value={trackerSheet.periodStart}
-                    onChange={e => setTrackerSheet({ ...trackerSheet, periodStart: e.target.value })}
-                    className={inputCls} />
-                </div>
-              </div>
-            )}
-            <div className="flex gap-2 pt-2">
-              <button type="button" onClick={() => setTrackerSheet(null)}
-                className={`flex-1 py-2.5 rounded-xl text-sm font-medium ${theme.surface} border ${theme.border}`}>
-                Cancel
-              </button>
-              <motion.button whileTap={{ scale: 0.97 }} type="submit" disabled={savingTracker}
-                className="flex-1 bg-violet-500 hover:bg-violet-600 text-white py-2.5 rounded-xl text-sm font-semibold disabled:opacity-60">
-                {savingTracker ? "Saving…" : "Save"}
-              </motion.button>
-            </div>
-          </form>
-        )}
-      </Sheet>
-
-      {/* Delete budget confirmation. The name is computed at render time
-          off `confirmDelete` so the modal shows the right budget even
-          if the underlying budgets array changes mid-confirm. */}
-      <ConfirmDialog
-        open={!!confirmDelete}
-        onCancel={() => setConfirmDelete(null)}
-        onConfirm={performDeleteBudget}
-        theme={theme} darkMode={darkMode}
-        busy={deletingBudget}
-        title="Delete this budget?"
-        message={confirmDelete && (
-          confirmDelete.accountId
-            ? `"${confirmDelete.accountName || "Credit Card"}" card-usage budget will be removed. Past period history stays intact.`
-            : `"${confirmDelete.category}" budget will be removed. Past period history stays intact.`
-        )}
-        confirmLabel="Delete budget"
-      />
-
-      {/* New / Edit budget sheet */}
-      <Sheet open={showAdd} onClose={() => { setShowAdd(false); resetForm(); }}
-        title={isEditing ? "Edit Budget" : "New Budget"} theme={theme}>
-        <form onSubmit={submit} className="space-y-4">
-          {/* Kind toggle (locked when editing — kind/category/account can't be changed) */}
-          {!isEditing && (
-            <div>
-              <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider block mb-1.5`}>Type</label>
-              <div className={`flex p-1 rounded-xl ${darkMode ? "bg-slate-800" : "bg-slate-100"}`}>
-                <button type="button" onClick={() => setForm({ ...form, kind: "category" })}
-                  className={`flex-1 py-2 rounded-lg text-sm font-semibold transition ${
-                    !isCC ? (darkMode ? "bg-slate-900 shadow text-violet-400" : "bg-white shadow text-violet-600") : theme.textMuted
-                  }`}>
-                  Category
-                </button>
-                <button type="button" onClick={() => setForm({ ...form, kind: "creditcard" })}
-                  disabled={creditCards.length === 0}
-                  className={`flex-1 py-2 rounded-lg text-sm font-semibold transition disabled:opacity-40 ${
-                    isCC ? (darkMode ? "bg-slate-900 shadow text-rose-400" : "bg-white shadow text-rose-600") : theme.textMuted
-                  }`}>
-                  Credit Card
-                </button>
-              </div>
-              {isCC && creditCards.length === 0 && (
-                <p className={`text-xs ${theme.textSubtle} mt-1.5`}>No credit card accounts yet.</p>
-              )}
-              {!isCC && (
-                <p className={`text-xs ${theme.textSubtle} mt-1.5`}>Credit card transactions are excluded from category budgets.</p>
-              )}
-            </div>
-          )}
-
-          {/* Suggestions chips (Feature 2) — only for new category-based budgets */}
-          {!isEditing && !isCC && budgetSuggestions.length > 0 && (
-            <SuggestionChips
-              suggestions={budgetSuggestions}
-              onPick={(c) => setForm({ ...form, category: c, custom: "" })}
-              theme={theme} darkMode={darkMode}
-            />
-          )}
-
-          {/* Target picker — only shown when creating (can't change after) */}
-          {isEditing ? (
-            <div className={`${theme.surface} border ${theme.border} rounded-xl px-3 py-2.5`}>
-              <div className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider`}>
-                {editing.accountId ? "Credit card" : "Category"}
-              </div>
-              <div className="text-sm font-semibold mt-0.5">
-                {editing.accountId ? (editing.accountName || "Credit Card") : editing.category}
-              </div>
-            </div>
-          ) : isCC ? (
-            <div>
-              <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider block mb-1.5`}>Credit card</label>
-              <select required value={form.accountId} onChange={e => setForm({ ...form, accountId: e.target.value })} className={inputCls}>
-                <option value="">Pick a card…</option>
-                {creditCards.map(a => (
-                  <option key={a.id} value={a.id}>{a.name}{a.institution ? ` · ${a.institution}` : ""}</option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <div>
-              <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider block mb-1.5`}>Category</label>
-              <select required value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} className={inputCls}>
-                <option value="">Pick category…</option>
-                {allCats.map(c => <option key={c} value={c}>{c}</option>)}
-                <option value="__custom__">+ Custom…</option>
-              </select>
-              {isCustomCat && (
-                <input value={form.custom} onChange={e => setForm({ ...form, custom: e.target.value })}
-                  placeholder="Custom category name" required autoFocus
-                  className={`${inputCls} mt-2`} />
-              )}
-            </div>
-          )}
-
-          {/* Amount */}
-          <div>
-            <label className={`text-[11px] font-semibold ${theme.textSubtle} uppercase tracking-wider block mb-1.5`}>Amount</label>
-            <input type="number" min="0" step="0.01" required value={form.amount}
-              onChange={e => setForm({ ...form, amount: e.target.value })}
-              placeholder="0.00" className={inputCls} />
-          </div>
-
-          {/* Period info — all budgets now follow the Income tracker's cycle */}
-          <div className={`${darkMode ? "bg-violet-500/10" : "bg-violet-50"} rounded-xl px-3 py-2.5 flex items-start gap-2`}>
-            <Calendar className="w-4 h-4 text-violet-500 flex-shrink-0 mt-0.5" />
-            <div className="text-xs">
-              <div className="font-semibold text-violet-700 dark:text-violet-400">
-                Resets {fmtCadence(trackers?.income?.period, trackers?.income?.periodDays)}
-              </div>
-              <div className={`${theme.textSubtle} mt-0.5`}>
-                All budgets follow the Income tracker schedule. Change the reset
-                cadence by tapping the Income card.
-              </div>
-            </div>
-          </div>
-
-          <div className="flex gap-2 pt-2">
-            <button type="button" onClick={() => { setShowAdd(false); resetForm(); }}
-              className={`flex-1 py-2.5 rounded-xl text-sm font-medium ${theme.surface} border ${theme.border}`}>
-              Cancel
-            </button>
-            <motion.button whileTap={{ scale: 0.97 }} type="submit" disabled={adding}
-              className="flex-1 bg-violet-500 hover:bg-violet-600 text-white py-2.5 rounded-xl text-sm font-semibold disabled:opacity-60">
-              {adding ? "Saving…" : (isEditing ? "Save changes" : "Create budget")}
-            </motion.button>
-          </div>
-        </form>
-      </Sheet>
-    </div>
-  );
-}
+// BudgetsTab extracted to features/budgets.jsx along with every
+// subcomponent it uses. Reorder.Group load-bearing patterns
+// preserved byte-for-byte per CLAUDE.md.
 
 // ─── Goals Tab ────────────────────────────────────────────────────────────────
 const GOAL_COLORS = ["bg-emerald-500","bg-sky-500","bg-violet-500","bg-amber-500","bg-rose-500"];
 
 function GoalsTab({ theme, darkMode, toast }) {
-  const { goals, accounts, refreshAll } = useData();
+  // Goal mutations are isolated to the goals table — contributions
+  // adjust goal.saved server-side, never account balances (linked
+  // goals refuse manual contributions). refreshGoals is sufficient
+  // for create / contribute / delete.
+  const { goals, accounts, refreshGoals } = useData();
   // mode: "add" | "withdraw" — direction of the contribution
   const [form, setForm] = useState({ name: "", target: "", saved: "", account_id: "" });
   const [contribFor, setContribFor] = useState(null); // {goal, amount, mode, busy}
@@ -9600,7 +7310,7 @@ function GoalsTab({ theme, darkMode, toast }) {
         account_id: form.account_id || null,
       });
       setForm({ name: "", target: "", saved: "", account_id: "" });
-      refreshAll();
+      refreshGoals();
       toast?.("Goal created", "success");
     } catch { toast?.("Failed to create goal", "error"); }
   };
@@ -9619,7 +7329,7 @@ function GoalsTab({ theme, darkMode, toast }) {
         "success"
       );
       setContribFor(null);
-      refreshAll();
+      refreshGoals();
     } catch (e) {
       toast?.("Failed: " + (e.message || ""), "error");
       setContribFor({ ...contribFor, busy: false });
@@ -9633,7 +7343,7 @@ function GoalsTab({ theme, darkMode, toast }) {
       await api.deleteGoal(toDelete.id);
       toast?.("Goal deleted", "success");
       setToDelete(null);
-      refreshAll();
+      refreshGoals();
     } catch (e) {
       toast?.("Failed: " + (e.message || ""), "error");
     } finally {
@@ -10213,12 +7923,15 @@ const NOTE_DARK  = { amber:"bg-amber-500/10 border-amber-500/30", sky:"bg-sky-50
 const NOTE_DOT   = { amber:"bg-amber-400", sky:"bg-sky-400", emerald:"bg-emerald-400", violet:"bg-violet-400", rose:"bg-rose-400" };
 
 function NotesTab({ theme, darkMode, toast }) {
-  const { notes, refreshAll } = useData();
+  // Notes are isolated — no other data surface reads from them. The
+  // narrow `refreshNotes` is sufficient for both create + delete; no
+  // need to pay for the full 15-endpoint refreshAll fan-out.
+  const { notes, refreshNotes } = useData();
   const [form, setForm] = useState({ title: "", content: "" });
   const submit = async (e) => {
     e.preventDefault();
     try {
-      await api.createNote(form); setForm({ title: "", content: "" }); refreshAll();
+      await api.createNote(form); setForm({ title: "", content: "" }); refreshNotes();
       toast?.("Note saved", "success");
     } catch { toast?.("Failed to save note", "error"); }
   };
@@ -10247,7 +7960,7 @@ function NotesTab({ theme, darkMode, toast }) {
                   <span className={`w-3 h-3 rounded-full flex-shrink-0 ${dot}`} />
                   {n.pinned && <Pin className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />}
                 </div>
-                <button onClick={async () => { await api.deleteNote(n.id); refreshAll(); toast?.("Note deleted"); }}>
+                <button onClick={async () => { await api.deleteNote(n.id); refreshNotes(); toast?.("Note deleted"); }}>
                   <X className={`w-4 h-4 ${theme.textSubtle} hover:text-rose-500 transition-colors`} />
                 </button>
               </div>
@@ -11518,7 +9231,14 @@ function UsersPanel({ currentUser, theme, darkMode, toast }) {
 
 // ─── Mobile Banks & Accounts section (shown inside Settings on mobile) ───────
 function MobileBanksSection({ theme, darkMode, toast }) {
-  const { accounts, refreshAll } = useData();
+  // refreshAll kept for Plaid sync / disconnect / link-success / delete-
+  // account handlers (cascading effects). The one clean site — adding
+  // a manual account — uses the narrower refreshers. Mirrors
+  // AccountsTab's call-site pattern 1:1.
+  const {
+    accounts, refreshAll,
+    refreshAccounts, refreshSummary, refreshAssets,
+  } = useData();
   const { user: _mbsUser } = useAuth();
   const plaidEnabled = !(_mbsUser && _mbsUser.plaid_enabled === false);
   const [items, setItems] = useState([]);
@@ -11585,7 +9305,10 @@ function MobileBanksSection({ theme, darkMode, toast }) {
       toast?.("Account added", "success");
       setShowAdd(false);
       setForm({ name: "", type: "cash", subtype: "", balance: "", institution: "", link_asset_id: "" });
-      refreshAll();
+      // Narrow refresh — same reasoning as AccountsTab's submitAdd: new
+      // account has no transactions yet, so only accounts + summary +
+      // (loan-type → asset backref) need to re-fetch.
+      refreshAccounts(); refreshSummary(); refreshAssets();
     } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
     finally { setAdding(false); }
   };
@@ -12068,7 +9791,12 @@ function SettingsPanel({ user, onUpdate, theme, darkMode, onToggleDark }) {
   const [importPreview, setImportPreview] = useState(null);
   const quickenInputRef = useRef(null);
   const [saving, setSaving] = useState(false);
-  const { accounts, refreshAll } = useData();
+  // refreshAll kept here for "Clear all my data" (nuclear). AssetsPanel
+  // mutations get a narrower pair — assets table + net worth only.
+  const {
+    accounts, refreshAll,
+    refreshAssets, refreshSummary,
+  } = useData();
 
   // Snapshot of "what the server currently has" so we can detect unsaved
   // changes by comparing to `form`. Built lazily once at mount; reset
@@ -12302,7 +10030,10 @@ function SettingsPanel({ user, onUpdate, theme, darkMode, onToggleDark }) {
       {/* Mobile-only: Banks & Accounts management lives here (desktop has its own Accounts tab) */}
       <div className="lg:hidden space-y-4">
         <MobileBanksSection theme={theme} darkMode={darkMode} toast={toast} />
-        <AssetsPanel theme={theme} darkMode={darkMode} toast={toast} onChange={refreshAll} />
+        {/* Narrow refresh on asset mutations — only assets + net worth
+            change; no cascade to transactions, budgets, etc. */}
+        <AssetsPanel theme={theme} darkMode={darkMode} toast={toast}
+          onChange={() => { refreshAssets(); refreshSummary(); }} />
       </div>
 
       {/* ── Account ── */}
@@ -12798,140 +10529,9 @@ function SettingsPanel({ user, onUpdate, theme, darkMode, onToggleDark }) {
 // The JWT itself is untouched — an expired session still redirects to
 // the normal Google sign-in flow at api/client.js level. This lock is
 // purely a client-side reveal gate.
-const BIOMETRIC_UNLOCKED_KEY = "coinvane_biometric_unlocked_at";
-const BIOMETRIC_IDLE_LOCK_MIN = 5; // re-lock after 5 min hidden
-function readUnlockedAt() {
-  try { return Number(localStorage.getItem(BIOMETRIC_UNLOCKED_KEY) || 0); }
-  catch { return 0; }
-}
-function writeUnlockedAt(ts) {
-  try { localStorage.setItem(BIOMETRIC_UNLOCKED_KEY, String(ts)); } catch { /* noop */ }
-}
-function LockScreen({ theme, darkMode, onUnlocked, onLogout, userEmail }) {
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState(null);
-  const doUnlock = useCallback(async () => {
-    setBusy(true); setErr(null);
-    const r = await unlockBiometric();
-    setBusy(false);
-    if (r.ok) {
-      writeUnlockedAt(Date.now());
-      onUnlocked?.();
-    } else if (r.reason === "denied") {
-      setErr("Cancelled. Try again.");
-    } else {
-      setErr("Couldn't verify. Try again or sign out.");
-    }
-  }, [onUnlocked]);
-  // Deliberately do NOT auto-fire the biometric prompt on mount — the
-  // WebAuthn spec requires a user activation (tap), and browsers will
-  // reject navigator.credentials.get() called from a bare effect with
-  // NotAllowedError. The big button below is the entry point.
-  return (
-    <div className={`fixed inset-0 z-[100] flex items-center justify-center ${darkMode ? "bg-slate-950" : "bg-slate-50"} safe-pt safe-pb px-6`}>
-      <div className="w-full max-w-xs text-center space-y-6">
-        <div className="mx-auto w-16 h-16 rounded-2xl bg-violet-500 flex items-center justify-center text-white text-2xl font-bold">$</div>
-        <div>
-          <div className={`text-2xl font-bold ${theme.text}`}>Coinvane locked</div>
-          <div className={`text-sm ${theme.textSubtle} mt-1`}>
-            Signed in as <span className="font-medium">{userEmail || "you"}</span>
-          </div>
-        </div>
-        <button type="button" onClick={doUnlock} disabled={busy}
-          className="w-full py-3 rounded-2xl bg-violet-500 text-white font-semibold text-sm shadow-lg shadow-violet-500/30 disabled:opacity-60">
-          {busy ? "Verifying…" : `Unlock with ${biometricMethodName()}`}
-        </button>
-        {err && <div className="text-xs text-rose-500">{err}</div>}
-        <button type="button" onClick={onLogout}
-          className={`text-xs ${theme.textSubtle} hover:text-rose-500`}>
-          Sign out instead
-        </button>
-      </div>
-    </div>
-  );
-}
-
-// ── Admin broadcast banner (D4) ────────────────────────────────────────────
-// Yellow / amber / rose slip pinned below the top header on BOTH desktop
-// and mobile. Fetches active broadcasts on mount and every 5 minutes
-// (cheap read, keeps a maintenance notice fresh without needing a page
-// reload). Per-user dismiss is stored in localStorage as a set of ids —
-// deliberately not persisted server-side because it's ephemeral UI state
-// and a device swap re-showing an active broadcast is fine.
-const BROADCAST_DISMISS_KEY = "coinvane_dismissed_broadcasts";
-function readDismissed() {
-  try {
-    const raw = localStorage.getItem(BROADCAST_DISMISS_KEY);
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw);
-    return new Set(Array.isArray(arr) ? arr.map(Number) : []);
-  } catch { return new Set(); }
-}
-function writeDismissed(set) {
-  try { localStorage.setItem(BROADCAST_DISMISS_KEY, JSON.stringify(Array.from(set))); }
-  catch { /* localStorage disabled — banner just re-shows next load */ }
-}
-function BroadcastBanner({ theme, darkMode }) {
-  const [items, setItems] = useState([]);
-  const [dismissed, setDismissed] = useState(() => readDismissed());
-  useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const rows = await api.myBroadcasts();
-        if (!cancelled) setItems(Array.isArray(rows) ? rows : []);
-      } catch { /* silently no-op — banner is opportunistic */ }
-    };
-    load();
-    const t = setInterval(load, 5 * 60 * 1000);
-    return () => { cancelled = true; clearInterval(t); };
-  }, []);
-  const visible = items.filter(b => !dismissed.has(Number(b.id)));
-  if (!visible.length) return null;
-  const dismiss = (id) => {
-    const next = new Set(dismissed);
-    next.add(Number(id));
-    writeDismissed(next);
-    setDismissed(next);
-  };
-  const stylesForSeverity = (sev) => {
-    if (sev === "critical") {
-      return darkMode
-        ? { bg: "bg-rose-500/10 border-rose-500/40", text: "text-rose-300", icon: "text-rose-400" }
-        : { bg: "bg-rose-50 border-rose-300", text: "text-rose-800", icon: "text-rose-600" };
-    }
-    if (sev === "warning") {
-      return darkMode
-        ? { bg: "bg-amber-500/10 border-amber-500/40", text: "text-amber-200", icon: "text-amber-400" }
-        : { bg: "bg-amber-50 border-amber-300", text: "text-amber-900", icon: "text-amber-600" };
-    }
-    return darkMode
-      ? { bg: "bg-sky-500/10 border-sky-500/40", text: "text-sky-200", icon: "text-sky-400" }
-      : { bg: "bg-sky-50 border-sky-300", text: "text-sky-900", icon: "text-sky-600" };
-  };
-  return (
-    <div>
-      {visible.map(b => {
-        const s = stylesForSeverity(b.severity);
-        const Icon = b.severity === "critical" ? AlertCircle
-                  : b.severity === "warning"  ? AlertCircle
-                  :                              Info;
-        return (
-          <div key={b.id}
-            className={`border-b ${s.bg} ${s.text} px-4 py-2.5 flex items-start gap-3 text-sm`}>
-            <Icon className={`w-4 h-4 mt-0.5 flex-shrink-0 ${s.icon}`} />
-            <div className="flex-1 whitespace-pre-wrap break-words">{b.message}</div>
-            <button type="button" onClick={() => dismiss(b.id)}
-              className={`${s.text} opacity-60 hover:opacity-100 transition-opacity flex-shrink-0`}
-              aria-label="Dismiss">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
+// LockScreen + BroadcastBanner moved to screens.jsx. The two helpers
+// Shell still uses from the biometric-lock module are re-imported at
+// the top of this file (BIOMETRIC_IDLE_LOCK_MIN, readUnlockedAt).
 
 function Shell({ user, onLogout, refreshUser }) {
   const [tab, setTab] = useState("dashboard");
@@ -13334,105 +10934,7 @@ function Shell({ user, onLogout, refreshUser }) {
 // if the email isn't on the allowlist) and auto-accepts the invitation.
 // If the user IS signed in, we POST /joint/accept, then switch context
 // to the owner and reload.
-function JointInviteScreen({ token, isSignedIn, onDone }) {
-  const [status, setStatus] = useState(isSignedIn ? "accepting" : "signin");
-  const [err, setErr] = useState("");
-  useEffect(() => {
-    if (!isSignedIn) return;
-    (async () => {
-      try {
-        const r = await api.jointAccept(token);
-        setContextUserId(r.owner_user_id);
-        setStatus("done");
-        setTimeout(() => window.location.replace("/"), 400);
-      } catch (e) {
-        setErr(e.message || "Could not accept this invitation.");
-        setStatus("error");
-      }
-    })();
-  }, [isSignedIn, token]);
-  return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-violet-900 flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-8 text-center">
-        <div className="w-11 h-11 rounded-xl bg-violet-500 flex items-center justify-center shadow-sm shadow-violet-500/40 mx-auto mb-4">
-          <DollarSign className="w-6 h-6 text-white" />
-        </div>
-        <h1 className="text-xl font-bold text-slate-900 mb-2">Joint account invitation</h1>
-        {status === "signin" && (
-          <>
-            <p className="text-sm text-slate-600 mb-4">Sign in with the invited email to accept.</p>
-            <button onClick={() => { onDone(); window.location.hash = ""; }}
-              className="w-full py-2.5 rounded-full bg-violet-500 text-white text-sm font-semibold">
-              Go to sign in
-            </button>
-            <p className="text-[11px] text-slate-400 mt-3">Link expires in 7 days.</p>
-          </>
-        )}
-        {status === "accepting" && (
-          <p className="text-sm text-slate-600">Accepting your invitation…</p>
-        )}
-        {status === "done" && (
-          <p className="text-sm text-emerald-600">Accepted — switching context…</p>
-        )}
-        {status === "error" && (
-          <>
-            <p className="text-sm text-rose-600 mb-3">{err}</p>
-            <button onClick={() => { window.location.replace("/"); }}
-              className="text-sm text-slate-600 underline">Go home</button>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ─── Joint context dropdown ───────────────────────────────────────────────────
-// Rendered in the Shell header when the user has ≥1 accessible context
-// beyond their own (or is a guest-only user). Switching context stamps
-// the id in localStorage and reloads so every downstream fetch picks
-// it up cleanly (no per-component refetch coordination).
-function JointContextDropdown({ theme, darkMode, user }) {
-  const [contexts, setContexts] = useState([]);
-  const [open, setOpen] = useState(false);
-  const current = getContextUserId();
-  useEffect(() => {
-    api.jointListContexts().then(r => setContexts(r.contexts || [])).catch(() => setContexts([]));
-  }, []);
-  // Hide when there's nothing to switch to.
-  if (contexts.length <= 1 && !user?.is_guest_only) return null;
-  const active = contexts.find(c => (current == null && c.role === "owner") || c.user_id === current)
-    || contexts[0];
-  return (
-    <div className="relative">
-      <button onClick={() => setOpen(o => !o)}
-        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium ${theme.surface} border ${theme.border}`}>
-        <Users className={`w-3.5 h-3.5 ${theme.textMuted}`} />
-        <span className="truncate max-w-[140px]">{active?.label || "My data"}</span>
-        <ChevronDown className={`w-3 h-3 ${theme.textSubtle}`} />
-      </button>
-      {open && (
-        <div className={`absolute right-0 mt-1.5 w-64 z-50 rounded-xl ${theme.surface} border ${theme.border} shadow-lg overflow-hidden`}>
-          {contexts.map(c => {
-            const isActive = (current == null && c.role === "owner") || c.user_id === current;
-            return (
-              <button key={c.user_id} onClick={() => {
-                setContextUserId(c.role === "owner" ? null : c.user_id);
-                window.location.replace("/");
-              }}
-                className={`w-full text-left px-3 py-2.5 text-xs flex items-center justify-between hover:bg-violet-500/10 ${isActive ? "bg-violet-500/10" : ""}`}>
-                <div className="min-w-0">
-                  <div className={`font-medium truncate ${isActive ? "text-violet-500" : ""}`}>{c.label}</div>
-                  <div className={`text-[10px] ${theme.textSubtle} truncate`}>{c.role}{c.email ? ` · ${c.email}` : ""}</div>
-                </div>
-                {isActive && <CheckCircle2 className="w-3.5 h-3.5 text-violet-500 flex-shrink-0" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
+// JointInviteScreen + JointContextDropdown moved to screens.jsx.
 
 // ─── Sharing settings section (owner-only, joint_enabled gated) ───────────────
 // Owner enables the whole feature via a toggle at the top. Once
@@ -13447,11 +10949,11 @@ function JointContextDropdown({ theme, darkMode, user }) {
 // as their own actor preference).
 function CreditInBudgetsToggle({ theme, darkMode, user, toast, refreshUser }) {
   const [saving, setSaving] = useState(false);
-  // useData().refreshAll is the global data-refresh so the Budgets
-  // tab's spent totals + zero-based-budget usage bar re-fetch with the
-  // new filter applied on the very next render, not just on next
-  // navigation. useAuth is separate — refreshUser() refetches /me.
-  const { refreshAll } = useData();
+  // Narrow refresh — flipping this toggle changes how Budgets compute
+  // spent (credit-card rows in/out). refreshBudgets refetches budgets
+  // + trackers + suggestions, which is all that depends on the flag.
+  // useAuth is separate — refreshUser() refetches /me.
+  const { refreshBudgets } = useData();
   const on = !!user?.include_credit_in_budgets;
   const flip = async () => {
     if (saving) return;
@@ -13461,7 +10963,7 @@ function CreditInBudgetsToggle({ theme, darkMode, user, toast, refreshUser }) {
       await refreshUser?.();
       // Fire-and-forget — spent totals recompute from the refreshed
       // /budgets/summary response even if this hasn't landed yet.
-      refreshAll?.();
+      refreshBudgets?.();
       toast?.(!on ? "Credit transactions now count toward category budgets" : "Credit transactions excluded from category budgets", "success");
     } catch (e) {
       toast?.("Failed: " + (e?.message || "unknown error"), "error");
@@ -13659,130 +11161,7 @@ function JointSharingSection({ theme, darkMode, user, toast, refreshUser }) {
   );
 }
 
-function MsRedirectScreen() {
-  const [error, setError] = useState(null);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const cfg = await api.publicConfig();
-        if (!cfg.microsoftClientId) {
-          throw new Error("Microsoft Sign-In is not configured on the server");
-        }
-        const { PublicClientApplication } = await import("@azure/msal-browser");
-        // Config must match the loginRedirect call byte-for-byte — MSAL
-        // uses these to locate the state it stashed before redirect.
-        // Authority + redirectUri MUST match the config used at
-        // loginRedirect time byte-for-byte, or MSAL can't locate the
-        // state it stashed in localStorage. Both come from public-
-        // config so both sides read from the same source of truth.
-        const msal = new PublicClientApplication({
-          auth: {
-            clientId: cfg.microsoftClientId,
-            authority: `https://login.microsoftonline.com/${cfg.microsoftTenant || "common"}`,
-            redirectUri: cfg.microsoftRedirectUri || (window.location.origin + "/auth"),
-            // MSAL v3 defaults this to true — after handleRedirectPromise
-            // processes the response it navigates the browser back to
-            // whatever URL was active when loginRedirect was called (in
-            // our case "/"). That would happen BEFORE our code can hand
-            // the ID token to the backend, so the sign-in silently
-            // never completes. Turning it off lets our own code decide
-            // when to navigate (which we do at the end of the flow).
-            navigateToLoginRequestUrl: false,
-          },
-          cache: { cacheLocation: "localStorage" },
-        });
-        await msal.initialize();
-        const result = await msal.handleRedirectPromise();
-        if (cancelled) return;
-        if (!result?.idToken) {
-          throw new Error("Microsoft sign-in did not return an ID token");
-        }
-        const res = await api.microsoftLogin(result.idToken);
-        setToken(res.token);
-        // Full page reload wipes the /auth#code=... URL and re-mounts
-        // App, which now sees the JWT in localStorage and drops into
-        // the authed shell.
-        window.location.replace("/");
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.error("[MS Redirect]", e);
-        if (!cancelled) {
-          setError(e?.errorMessage || e?.message || "Microsoft sign-in failed");
-        }
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-  return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-violet-900 flex items-center justify-center p-4 safe-pt safe-pb">
-      <motion.div
-        initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
-        transition={{ type: "spring", damping: 20, stiffness: 200 }}
-        className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-8 text-center space-y-5"
-      >
-        <div className="w-11 h-11 mx-auto rounded-xl bg-violet-500 flex items-center justify-center shadow-sm shadow-violet-500/40">
-          <DollarSign className="w-6 h-6 text-white" />
-        </div>
-        {error ? (
-          <>
-            <div>
-              <h1 className="text-xl font-bold text-slate-900">Microsoft sign-in failed</h1>
-              <p className="text-sm text-rose-600 mt-2 break-words">{error}</p>
-            </div>
-            <button type="button"
-              onClick={() => { window.location.replace("/"); }}
-              className="w-full py-3 rounded-xl text-sm font-semibold bg-violet-500 text-white hover:bg-violet-600">
-              Back to sign-in
-            </button>
-          </>
-        ) : (
-          <div className="flex flex-col items-center gap-3">
-            <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: "linear" }}
-              className="w-8 h-8 rounded-full border-2 border-slate-200 border-t-violet-500" />
-            <div className="text-sm text-slate-600">Completing Microsoft sign-in…</div>
-          </div>
-        )}
-      </motion.div>
-    </div>
-  );
-}
-
-// ─── Logout landing page ──────────────────────────────────────────────────────
-// Registered as the Front-channel logout URL on the Entra app so
-// Microsoft can hit /logout in a hidden iframe / redirect during a
-// global sign-out. Also usable directly if the user pastes /logout
-// into their address bar. Clears our session synchronously on mount
-// and shows a friendly confirmation.
-function LogoutScreen() {
-  useEffect(() => {
-    try { setToken(null); } catch { /* localStorage disabled — non-fatal */ }
-  }, []);
-  return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-violet-900 flex items-center justify-center p-4 safe-pt safe-pb">
-      <motion.div
-        initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
-        transition={{ type: "spring", damping: 20, stiffness: 200 }}
-        className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-8 text-center space-y-5"
-      >
-        <div className="w-11 h-11 mx-auto rounded-xl bg-violet-500 flex items-center justify-center shadow-sm shadow-violet-500/40">
-          <DollarSign className="w-6 h-6 text-white" />
-        </div>
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">You've been signed out</h1>
-          <p className="text-sm text-slate-600 mt-2">
-            Your Coinvane session on this device has ended.
-          </p>
-        </div>
-        <button type="button"
-          onClick={() => { window.location.replace("/"); }}
-          className="w-full py-3 rounded-xl text-sm font-semibold bg-violet-500 text-white hover:bg-violet-600">
-          Sign back in
-        </button>
-      </motion.div>
-    </div>
-  );
-}
+// MsRedirectScreen + LogoutScreen moved to screens.jsx.
 
 // ─── Root ─────────────────────────────────────────────────────────────────────
 export default function App() {

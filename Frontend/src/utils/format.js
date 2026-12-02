@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Pure formatting helpers extracted from App.jsx. No React, no state,
+// no closures over app-scope variables. Safe to import from anywhere.
+//
+// Everything in this file was moved verbatim from App.jsx — behavior is
+// bit-identical, signatures unchanged. If you change a formatter here,
+// every call site in App.jsx inherits the change.
+
+// ─── Currency + short-form amount formatters ───────────────────────────
+export function fmtCurrency(n, currency = "USD") {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency", currency, minimumFractionDigits: 2,
+  }).format(Number(n || 0));
+}
+
+export function fmtShort(n) {
+  n = Number(n || 0);
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1000000) return `${sign}$${(abs / 1000000).toFixed(1)}M`;
+  if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(1)}k`;
+  return `${sign}$${abs.toFixed(0)}`;
+}
+
+// Short alias used as a default-parameter value in several components
+// (e.g. `format = fmt`). Keeping the one-letter name so call sites don't
+// have to change.
+export const fmt = fmtCurrency;
+
+// ─── Notification body de-dup marker strip ─────────────────────────────
+// Server appends a zero-width-space + "[dedup:…]" tag to the body of
+// some notifications so the once-per-day-per-title dedup can distinguish
+// otherwise-identical rows. Users should never see it rendered.
+export function stripDedupMarker(body) {
+  if (!body) return "";
+  return String(body).replace(/\s*​?\[dedup:[^\]]+\]\s*$/, "").trim();
+}
+
+// ─── KPI chip range → { from, to } date strings ────────────────────────
+// Used by NetWorthChart, Cashflow, Spending-by-category to translate the
+// "mtd/ytd/1m/3m/1y/all" chip row into query-string bounds. Returns an
+// empty object for "all" (= no date filter) so the caller can spread it.
+export function kpiRangeToDates(range) {
+  if (!range || range === "all") return {};
+  const now = new Date();
+  const to = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  let from = null;
+  if (range === "mtd") {
+    from = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+  } else if (range === "ytd") {
+    from = `${now.getFullYear()}-01-01`;
+  } else if (range === "1m" || range === "3m" || range === "1y") {
+    const months = { "1m": 1, "3m": 3, "1y": 12 }[range];
+    const d = new Date(now);
+    d.setMonth(d.getMonth() - months);
+    from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+  return from ? { from, to } : {};
+}
+
+// ─── Budget-period label + cadence helpers ─────────────────────────────
+// Three pieces always live together: the day-name lookup for the Weekly
+// subtitle, the full period list for the picker, and the two formatters
+// that read a saved period + days-count and render a label / cadence
+// phrase.
+const WEEK_DAY_NAMES = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+
+export function getBudgetPeriods(weekStart = 0) {
+  const dayName = WEEK_DAY_NAMES[((Number(weekStart) || 0) % 7 + 7) % 7];
+  return [
+    { id: "weekly",      label: "Weekly",       desc: `Resets every ${dayName}` },
+    { id: "biweekly",    label: "Bi-weekly",    desc: "Resets every 2 weeks" },
+    { id: "semimonthly", label: "Twice a month",desc: "Resets on the 1st & 15th" },
+    { id: "monthly",     label: "Monthly",      desc: "Resets on the 1st" },
+    { id: "yearly",      label: "Yearly",       desc: "Resets January 1" },
+    { id: "custom",      label: "Custom…",      desc: "Choose your own interval" },
+  ];
+}
+
+// Back-compat alias for the few places that just need labels (no
+// day-name in subtitles). Kept module-local so fmtPeriodLabel doesn't
+// have to thread weekStart through its callers.
+const BUDGET_PERIODS = getBudgetPeriods(0);
+
+export function fmtPeriodLabel(period, days) {
+  if (period === "custom" && days) return `Every ${days}d`;
+  return BUDGET_PERIODS.find(p => p.id === period)?.label || "Monthly";
+}
+
+// Cadence phrase for "Resets ___" sentences (lowercase, grammatical).
+// The previous `.replace("ly", " ly")` trick produced "week ly" /
+// "month ly", hence the explicit map.
+const PERIOD_CADENCE = {
+  weekly: "weekly",
+  biweekly: "every 2 weeks",
+  semimonthly: "on the 1st & 15th",
+  monthly: "monthly",
+  yearly: "yearly",
+};
+
+export function fmtCadence(period, days) {
+  if (period === "custom" && days) {
+    return `every ${days} day${Number(days) === 1 ? "" : "s"}`;
+  }
+  return PERIOD_CADENCE[period] || "monthly";
+}
+
+// ─── Date-arithmetic helper ────────────────────────────────────────────
+// Local-midnight-safe days-between. new Date("YYYY-MM-DD") parses as
+// UTC midnight, which shifts the day by one in negative-UTC zones —
+// this constructor-based version always parses as local midnight.
+export function daysBetween(fromIso, toIso) {
+  if (!fromIso || !toIso) return null;
+  const [ay, am, ad] = fromIso.slice(0, 10).split("-").map(Number);
+  const [by, bm, bd] = toIso.slice(0, 10).split("-").map(Number);
+  const a = new Date(ay, am - 1, ad);
+  const b = new Date(by, bm - 1, bd);
+  return Math.round((b - a) / (24 * 3600 * 1000));
+}
