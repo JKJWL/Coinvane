@@ -66,6 +66,14 @@ import { Sheet, useIsDesktop } from "../components/Sheet.jsx";
 import { AssetsPanel } from "./assets.jsx";
 import { PlaidLinkButton } from "../components/PlaidLinkButton.jsx";
 
+// Day-of-week options for notification cadence (daily / weekly digest).
+// Used inline by SettingsPanel's notification section.
+const WEEK_DAYS = [
+  { v: 0, label: "Sunday" }, { v: 1, label: "Monday" }, { v: 2, label: "Tuesday" },
+  { v: 3, label: "Wednesday" }, { v: 4, label: "Thursday" },
+  { v: 5, label: "Friday" }, { v: 6, label: "Saturday" },
+];
+
 // ─── Tax categories panel (Settings > Data) ───────────────────────────────────
 // Compact per-category IRS Schedule mapper. Any category with a schedule
 // set will have its transactions rolled into the year-end tax PDF for that
