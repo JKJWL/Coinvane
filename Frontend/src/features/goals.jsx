@@ -21,6 +21,8 @@ import { useToast, ConfirmDialog } from "../components/overlays.jsx";
 import { fmt } from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 import { ProgressBar } from "../components/primitives.jsx";
+// LoansSection is rendered inside the Goals tab (below the goals list).
+import { LoansSection } from "./loans.jsx";
 
 // ─── Goals Tab ────────────────────────────────────────────────────────────────
 const GOAL_COLORS = ["bg-emerald-500","bg-sky-500","bg-violet-500","bg-amber-500","bg-rose-500"];

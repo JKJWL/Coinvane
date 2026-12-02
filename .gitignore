@@ -1,4 +1,8 @@
 .env
+# Any additional env files (test.env, staging.env, .env.local, etc.) —
+# they hold the same secrets as .env, so ignore the whole family.
+*.env
+.env.*
 .claude
 
 # Node deps

@@ -93,6 +93,11 @@ services:
       # .env.example for full docs.
       ONE_TIME_LINK_ENABLED: ${ONE_TIME_LINK_ENABLED:-false}
       ONE_TIME_LINK_STRICT_IP: ${ONE_TIME_LINK_STRICT_IP:-true}
+      # DEV sign-in shortcut — only honored when APP_URL is a localhost
+      # URL (double gate in Backend/src/routes/auth.js). Set this in
+      # test.env to the email of the owner account you want to sign in
+      # as. Prod .env should leave it unset.
+      DEV_LOGIN_EMAIL: ${DEV_LOGIN_EMAIL:-}
       # Worker-only: how often Plaid is polled, in minutes. The backend
       # ignores it. Default in code is 60. See .env.example for guidance.
       SYNC_INTERVAL_MINUTES: ${SYNC_INTERVAL_MINUTES:-60}

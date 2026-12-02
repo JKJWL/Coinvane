@@ -95,6 +95,11 @@ export const api = {
   googleLogin: (id_token) => request("POST", "/auth/google", { id_token }),
   microsoftLogin: (id_token) => request("POST", "/auth/microsoft", { id_token }),
   publicConfig: () => request("GET", "/auth/public-config", undefined, { publicEndpoint: true }),
+  // Dev sign-in shortcut — only works when the server has DEV_LOGIN_EMAIL
+  // set AND APP_URL is a localhost URL (backend 404s otherwise). Safe
+  // to call unconditionally; the frontend gates the button on
+  // publicConfig.devSignInEnabled so this is only reached when enabled.
+  devSignIn: () => request("POST", "/auth/dev-signin", {}, { publicEndpoint: true }),
   requestOneTimeLink: (email) => request("POST", "/auth/one-time-link/request", { email }, { publicEndpoint: true }),
   verifyOneTimeLink: (token) => request("POST", "/auth/one-time-link/verify", { token }, { publicEndpoint: true }),
   oneTimeLinkHandoff: (code) => request("POST", "/auth/one-time-link/handoff", { code }, { publicEndpoint: true }),

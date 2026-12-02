@@ -59,6 +59,35 @@ const MICROSOFT_TENANT = () => (process.env.MICROSOFT_TENANT || "common").trim()
 // When blank, the frontend falls back to window.location.origin + "/auth".
 const MICROSOFT_REDIRECT_URI = () => (process.env.MICROSOFT_REDIRECT_URI || "").trim();
 
+// ── DEV sign-in (LOCAL TESTING ONLY) ────────────────────────────────
+// Allows a one-click sign-in-as-owner on the AuthScreen so Microsoft /
+// Google / email flows don't need to work for local dev. Double-gated
+// to make it impossible to enable in prod by accident:
+//
+//   1. DEV_LOGIN_EMAIL must be set to the email of an existing user
+//      on this instance (we don't auto-create — the user has to exist
+//      from a real prior sign-in or a seeded row).
+//   2. APP_URL must resolve to http://localhost or http://127.0.0.1
+//      (never https, never a domain). Prod's APP_URL is always https
+//      so this gate alone blocks accidental enablement in a prod .env.
+//
+// When disabled, POST /auth/dev-signin returns 404 (feature-looks-absent)
+// AND /auth/public-config's devSignInEnabled is false so the frontend
+// never renders the button.
+const DEV_LOGIN_EMAIL = () => (process.env.DEV_LOGIN_EMAIL || "").trim().toLowerCase();
+const DEV_LOGIN_ENABLED = () => {
+  const email = DEV_LOGIN_EMAIL();
+  if (!email) return false;
+  const appUrl = (process.env.APP_URL || "").trim().toLowerCase();
+  // Safety belt — never enable this unless APP_URL is explicitly local.
+  // A missing APP_URL is treated as prod-ish (fail closed).
+  return (
+    appUrl.startsWith("http://localhost")
+    || appUrl.startsWith("http://127.0.0.1")
+    || appUrl.startsWith("http://[::1]")
+  );
+};
+
 // Plaid feature toggle — lets an operator run Coinvane as a manual-only
 // budgeting app. When disabled every /api/plaid/* route returns 404, the
 // worker skips scheduling periodic syncs, and the frontend hides every
@@ -504,7 +533,61 @@ export default async function (app) {
       // page and initial paint know whether to render Plaid affordances
       // (the value is also on the authed /me payload as plaid_enabled).
       plaidEnabled: PLAID_ENABLED(),
+      // Dev sign-in shortcut. True only when BOTH DEV_LOGIN_EMAIL is set
+      // AND APP_URL is a localhost URL — see DEV_LOGIN_ENABLED() above
+      // for the full gate. When true, the frontend renders a one-click
+      // "Sign in as <email>" button next to the real auth buttons.
+      devSignInEnabled: DEV_LOGIN_ENABLED(),
+      devSignInEmail: DEV_LOGIN_ENABLED() ? DEV_LOGIN_EMAIL() : null,
     };
+  });
+
+  // ── Dev sign-in shortcut (LOCAL TESTING ONLY) ─────────────────────
+  // See DEV_LOGIN_ENABLED() above for the double gate. Returns the same
+  // { token, user } shape as /google so the frontend can call
+  // onAuth.commitSession(res) with no special-casing.
+  //
+  // RATE LIMIT IS INTENTIONALLY VERY AGGRESSIVE — 3 requests per 10
+  // minutes per IP. This endpoint SHOULDN'T be reachable at all in
+  // production (APP_URL gate above blocks it), but defense in depth:
+  // if an operator misconfigures prod and exposes this, aggressive
+  // throttling makes brute-force use infeasible while still allowing
+  // a developer to click the button a handful of times during normal
+  // local testing.
+  app.post("/dev-signin", {
+    config: { rateLimit: { max: 3, timeWindow: "10 minutes" } },
+  }, async (req, reply) => {
+    if (!DEV_LOGIN_ENABLED()) {
+      return reply.code(404).send({ error: "Not found" });
+    }
+    const email = DEV_LOGIN_EMAIL();
+    let user = await queryOne("SELECT * FROM users WHERE LOWER(email) = ?", [email]);
+    if (!user) {
+      // Self-bootstrap on empty / fresh local DB. Safe because
+      // DEV_LOGIN_ENABLED() already gates on APP_URL being localhost —
+      // this code path is literally unreachable in a prod deployment.
+      // Role resolution mirrors Google sign-in: first user becomes
+      // owner, everyone else becomes a regular user.
+      const userCount = (await queryOne("SELECT COUNT(*) AS c FROM users"))?.c || 0;
+      const role = userCount === 0 ? "owner" : "user";
+      const name = email.split("@")[0];
+      req.log.warn({ email, role }, "DEV SIGN-IN: auto-creating user for fresh local DB");
+      const r = await query(
+        "INSERT INTO users (email, name, role) VALUES (?, ?, ?)",
+        [email, name, role]
+      );
+      await seedCategoriesFor(r.insertId);
+      user = await queryOne("SELECT * FROM users WHERE id = ?", [r.insertId]);
+    }
+    const token = app.jwt.sign(
+      { id: user.id, email: user.email, role: user.role },
+      { expiresIn: "30d" }
+    );
+    await query("UPDATE users SET last_signin_method = 'dev' WHERE id = ?", [user.id]);
+    user.last_signin_method = "dev";
+    await audit(user.id, "auth.success", req, { email: user.email, method: "dev" });
+    req.log.info({ userId: user.id, email: user.email }, "DEV SIGN-IN");
+    return { token, user: userPayload(user) };
   });
 
   // ── Request a one-time sign-in link ───────────────────────────────

@@ -15,8 +15,8 @@
 //
 // Public export: BillsTab (sole external consumer: Shell).
 
-import React, { useState, useEffect } from "react";
-import { Check, Trash2, Calendar, Plus, Pencil } from "lucide-react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { Check, Trash2, Calendar, Plus, Pencil, Target } from "lucide-react";
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import { fmt, daysBetween } from "../utils/format.js";
