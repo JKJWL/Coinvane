@@ -2037,14 +2037,6 @@ function PaystubSheet({ open, onClose, transaction, initial, accounts, theme, da
 //   isDeduction  → account is OPTIONAL alongside category (splits paycheck
 //                  into a specific account, e.g. 401k, HSA, savings sweep)
 //   otherwise    → free-text category only
-// NotifRow extracted to features/settings.jsx.
-
-// Toggle switch used in Settings + a few other places. Lives at module
-// scope so extracted components (like NotifRow) can reference it too —
-// having it nested inside SettingsPanel earlier is what caused the
-// "Toggle is not defined" crash when Settings mounted after NotifRow
-// was moved to module scope.
-// Toggle extracted to components/primitives.jsx — bit-identical.
 
 function PaystubSection({
   title, sectionKey, subtotal, rows = [], accounts = [],

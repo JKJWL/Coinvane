@@ -37,9 +37,6 @@ const BILL_CYCLES = [
   { id: "custom",       label: "Custom (every N days)" },
 ];
 
-// daysBetween extracted to utils/format.js (local-midnight-safe
-// calendar diff) — behavior identical, import at top of file.
-
 function BillsTab({ theme, darkMode, toast }) {
   const { accounts, categories } = useData();
   const [bills, setBills] = useState([]);
