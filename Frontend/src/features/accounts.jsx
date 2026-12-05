@@ -30,8 +30,8 @@ import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import { useToast, ConfirmDialog } from "../components/overlays.jsx";
 import {
-  fmt, fmtCadence, fmtPeriodLabel, getBudgetPeriods,
-, todayLocal } from "../utils/format.js";
+  fmt, fmtCadence, fmtPeriodLabel, getBudgetPeriods, todayLocal,
+} from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 import { AssetsPanel } from "./assets.jsx";
 import { PlaidLinkButton } from "../components/PlaidLinkButton.jsx";

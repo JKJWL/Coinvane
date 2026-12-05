@@ -48,7 +48,7 @@ import {
 import { useAuth } from "../hooks/useAuth.js";
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
-import { fmt, fmtShort, kpiRangeToDates , todayLocal } from "../utils/format.js";
+import { fmt, fmtShort, kpiRangeToDates, todayLocal } from "../utils/format.js";
 import { CAT_ICONS, CAT_COLORS } from "../constants/categories.js";
 import { AnimatedNumber, KpiCard } from "../components/primitives.jsx";
 import {

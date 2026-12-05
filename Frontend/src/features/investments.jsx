@@ -28,7 +28,7 @@ import {
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import { useToast, ConfirmDialog } from "../components/overlays.jsx";
-import { fmt , todayLocal } from "../utils/format.js";
+import { fmt, todayLocal } from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 import { KpiCard } from "../components/primitives.jsx";
 

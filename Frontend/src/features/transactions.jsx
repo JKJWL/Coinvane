@@ -52,7 +52,7 @@ import {
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import { useToast, ConfirmDialog } from "../components/overlays.jsx";
-import { fmt , todayLocal } from "../utils/format.js";
+import { fmt, todayLocal } from "../utils/format.js";
 import { CAT_ICONS, CAT_COLORS } from "../constants/categories.js";
 import { Toggle } from "../components/primitives.jsx";
 import { Sheet } from "../components/Sheet.jsx";

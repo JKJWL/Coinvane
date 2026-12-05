@@ -19,7 +19,7 @@ import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { Check, Trash2, Calendar, Plus, Pencil, Target } from "lucide-react";
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
-import { fmt, daysBetween , todayLocal } from "../utils/format.js";
+import { fmt, daysBetween, todayLocal } from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 
 // ─── Bills Tab ────────────────────────────────────────────────────────────────
