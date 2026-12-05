@@ -29,7 +29,7 @@ import { Target, FileText, X, Car, Check, Trash2, Plus, Pencil, TrendingDown } f
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import { useToast, ConfirmDialog } from "../components/overlays.jsx";
-import { fmt } from "../utils/format.js";
+import { fmt , todayLocal } from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 import { ProgressBar } from "../components/primitives.jsx";
 
@@ -252,14 +252,14 @@ function LoansSection({ theme, darkMode, toast }) {
 function LoanPaymentSheet({ open, onClose, loan, accounts, theme, darkMode, toast, onSaved }) {
   const [amount, setAmount] = useState("");
   const [accountId, setAccountId] = useState("");
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => todayLocal());
   const [saving, setSaving] = useState(false);
   const inputCls = `w-full px-3 py-2 ${theme.inputBg} border ${theme.border} rounded-xl text-sm focus:outline-none focus:border-violet-500`;
   useEffect(() => {
     if (!open || !loan) return;
     setAmount(String(loan.monthly_payment || ""));
     setAccountId("");
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(todayLocal());
   }, [open, loan]);
   if (!open || !loan) return null;
   // Payment sources: cash / checking style accounts. Credit cards + loans
@@ -369,7 +369,7 @@ function DebtSimulator({ loans, strategy, setStrategy, totalBalance, totalMonthl
   const maxExtra = Math.max(500, Math.round(totalMonthly * 2));
 
   return (
-    <div className={`${theme.surface} rounded-2xl border ${theme.border} p-4 space-y-3`}>
+    <div className={`${theme.surface} rounded-2xl border ${theme.border} p-4 space-y-3 min-w-0 overflow-hidden`}>
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div>
           <div className="text-sm font-semibold">Debt payoff simulator</div>
@@ -473,10 +473,10 @@ function LoanCard({ loan, theme, darkMode, onEdit, onPayment, onRemove }) {
     return `${y} yr ${r} mo`;
   };
   return (
-    <div className={`${theme.surface} rounded-2xl border ${theme.border} p-4`}>
+    <div className={`${theme.surface} rounded-2xl border ${theme.border} p-4 min-w-0 overflow-hidden`}>
       <div className="flex items-start justify-between gap-3 mb-2">
         <div className="flex-1 min-w-0">
-          <div className="font-semibold text-sm">{loan.name}</div>
+          <div className="font-semibold text-sm truncate">{loan.name}</div>
           <div className={`text-xs ${theme.textSubtle} mt-0.5`}>
             {(LOAN_TYPES.find(t => t.id === loan.loan_type) || {}).label || "Other"} ·
             {" "}{Number(loan.apr).toFixed(2)}% APR ·
@@ -570,7 +570,7 @@ function LoanCard({ loan, theme, darkMode, onEdit, onPayment, onRemove }) {
 
       <div className="flex gap-1.5 mt-3 flex-wrap">
         <button type="button" onClick={onPayment}
-          className="flex-1 min-w-[100px] py-1.5 rounded-lg text-xs font-semibold bg-violet-500 text-white hover:bg-violet-600 flex items-center justify-center gap-1">
+          className="flex-1 min-w-0 py-1.5 rounded-lg text-xs font-semibold bg-violet-500 text-white hover:bg-violet-600 flex items-center justify-center gap-1">
           <Check className="w-3 h-3" /> Record payment
         </button>
         <button type="button" onClick={onEdit}
@@ -606,7 +606,7 @@ function LoanFormSheet({ open, onClose, editing, accounts, theme, darkMode, toas
         apr: String(editing.apr ?? ""),
         term_months: String(editing.term_months ?? ""),
         monthly_payment: String(editing.monthly_payment ?? ""),
-        start_date: editing.start_date?.slice(0, 10) || new Date().toISOString().slice(0, 10),
+        start_date: editing.start_date?.slice(0, 10) || todayLocal(),
         linked_account_id: editing.linked_account_id || "",
         notes: editing.notes || "",
         escrow_tax: String(editing.escrow_tax ?? ""),
@@ -780,7 +780,7 @@ function defaultLoanForm() {
     name: "", loan_type: "other",
     principal: "", current_balance: "",
     apr: "", term_months: "", monthly_payment: "",
-    start_date: new Date().toISOString().slice(0, 10),
+    start_date: todayLocal(),
     linked_account_id: "", notes: "",
     escrow_tax: "", escrow_insurance: "", escrow_pmi: "", escrow_other: "",
   };

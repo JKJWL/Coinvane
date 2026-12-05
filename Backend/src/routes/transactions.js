@@ -2,6 +2,7 @@
 import { query, queryOne } from "../db.js";
 import { runRulesForTrigger } from "../automation-engine.js";
 import { maybePushForInlineEvent } from "../notification-engine.js";
+import { ensureRecurringOccurrences } from "../sync.js";
 import { parseAny } from "../quicken-import.js";
 import { parseMny, isMnyBuffer } from "../mny-import.js";
 import { promises as fs } from "fs";
@@ -244,6 +245,10 @@ export default async function (app) {
               t.has_automation_error AS hasAutomationError,
               t.has_attachment AS hasAttachment,
               t.paystub_json AS paystubJson,
+              t.budget_expected_income AS budgetExpectedIncome,
+              t.recurring_kind AS recurringKind,
+              t.recurring_days AS recurringDays,
+              t.recurring_parent_id AS recurringParentId,
               a.name AS accountName, a.id AS accountId, a.plaid_item_id AS plaidItemId
        FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id
        WHERE t.user_id = ? AND t.is_scheduled = 1
@@ -259,7 +264,64 @@ export default async function (app) {
       }
       delete r.paystubJson;
     }
-    return rows;
+
+    // ── Collapse recurring chains ────────────────────────────────────
+    // ensureRecurringOccurrences (worker cron) spawns up to 90 days of
+    // future occurrences per recurring template so the cashflow forecast +
+    // Budgets expected-income bar have data. For a WEEKLY paycheck that's
+    // ~13 rows all showing in the Scheduled list — overwhelming. Collapse
+    // each chain to its EARLIEST (next upcoming) occurrence, stamp
+    // `chainCount` so the UI can show "+N more". Non-recurring rows
+    // (recurring_kind = 'none' or NULL) pass through individually.
+    //
+    // Chain root is found by walking recurring_parent_id back to NULL.
+    // A row whose parent isn't in the list (adopted-into-posted row with
+    // is_scheduled=0, or deleted) uses itself as the chain root.
+    const byId = new Map(rows.map(r => [r.id, r]));
+    const rootOf = (row) => {
+      let cur = row;
+      const seen = new Set();
+      while (cur.recurringParentId != null && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        const parent = byId.get(cur.recurringParentId);
+        if (!parent) break;
+        cur = parent;
+      }
+      return cur.id;
+    };
+    const chainEarliest = new Map(); // rootId -> row (earliest by date, then id)
+    const chainCount    = new Map(); // rootId -> count
+    const passthrough   = [];        // non-recurring rows
+    for (const row of rows) {
+      if (!row.recurringKind || row.recurringKind === "none") {
+        passthrough.push(row);
+        continue;
+      }
+      const root = rootOf(row);
+      chainCount.set(root, (chainCount.get(root) || 0) + 1);
+      const prev = chainEarliest.get(root);
+      // mysql2 returns date as a Date object; compare via ISO slice for
+      // deterministic ordering regardless of driver type.
+      const dateKey = (r) => (r.date instanceof Date ? r.date.toISOString() : String(r.date));
+      if (!prev
+          || dateKey(row) < dateKey(prev)
+          || (dateKey(row) === dateKey(prev) && row.id < prev.id)) {
+        chainEarliest.set(root, row);
+      }
+    }
+    const collapsed = [...passthrough];
+    for (const head of chainEarliest.values()) {
+      head.chainCount = chainCount.get(rootOf(head)) || 1;
+      collapsed.push(head);
+    }
+    collapsed.sort((a, b) => {
+      const ad = a.date instanceof Date ? a.date.toISOString() : String(a.date);
+      const bd = b.date instanceof Date ? b.date.toISOString() : String(b.date);
+      if (ad < bd) return -1;
+      if (ad > bd) return 1;
+      return a.id - b.id;
+    });
+    return collapsed;
   });
 
   // Create a scheduled row. Distinguished from regular POST / by the
@@ -298,6 +360,17 @@ export default async function (app) {
        category || "Other", amount, note || null, paystubJson,
        expected, kind, rdays]
     );
+    // Spawn the next ~90 days of recurring occurrences immediately
+    // instead of waiting for the daily worker cron. Without this, the
+    // cashflow forecast + Budgets expected-income bar show $0 for all
+    // future months until the next cron tick (up to 24 hours later).
+    // Idempotent and bounded by the LEAF-finding logic in sync.js, so
+    // calling it eagerly is safe even on non-recurring rows (it just
+    // no-ops when there's nothing to spawn).
+    if (kind !== "none") {
+      try { await ensureRecurringOccurrences(req.contextUserId); }
+      catch (e) { req.log.warn({ err: e.message }, "ensureRecurringOccurrences failed after scheduled create"); }
+    }
     return queryOne("SELECT * FROM transactions WHERE id = ?", [r.insertId]);
   });
 
@@ -678,6 +751,14 @@ export default async function (app) {
       const delta = Number(amount) - Number(existing.amount);
       await adjustManualAccountBalance(req.contextUserId, existing.account_id, delta);
     }
+    // If the user just added/changed recurrence on a scheduled row, spawn
+    // the next ~90 days immediately so the cashflow forecast + Budgets
+    // expected-income bar populate right away (otherwise they stay empty
+    // until the next daily worker cron).
+    if (recurring_kind !== undefined && existing?.is_scheduled) {
+      try { await ensureRecurringOccurrences(req.contextUserId); }
+      catch (e) { req.log.warn({ err: e.message }, "ensureRecurringOccurrences failed after scheduled patch"); }
+    }
     return queryOne("SELECT * FROM transactions WHERE id = ?", [req.params.id]);
   });
 
@@ -792,22 +873,110 @@ export default async function (app) {
     // so we skip the reversal for them — otherwise deleting a scheduled
     // paycheck would fictitiously debit the account.
     const existing = await queryOne(
-      `SELECT account_id, amount, is_scheduled, attachment_path
+      `SELECT id, account_id, amount, is_scheduled, attachment_path,
+              recurring_kind, recurring_parent_id
        FROM transactions WHERE id = ? AND user_id = ?`,
       [req.params.id, req.contextUserId]
     );
+    if (!existing) return { ok: true };
+
+    // ── Chain delete (recurring scheduled rows only) ─────────────────
+    // ?scope=chain removes EVERY row in this recurring chain. Walk via
+    // recurring_parent_id both directions from the given row to find
+    // the full chain, then delete all in one go. No-op for non-
+    // recurring rows (falls through to single-row delete). Used by
+    // the "Delete the whole series" button on the scheduled detail
+    // sheet for weekly-paycheck-style templates.
+    const scope = String(req.query?.scope || "").toLowerCase();
+    if (scope === "chain"
+        && existing.is_scheduled
+        && existing.recurring_kind
+        && existing.recurring_kind !== "none") {
+      // Walk up to root
+      const seen = new Set();
+      let rootId = existing.id;
+      let cur = existing;
+      while (cur && cur.recurring_parent_id != null && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        const parent = await queryOne(
+          "SELECT id, recurring_parent_id FROM transactions WHERE id = ? AND user_id = ?",
+          [cur.recurring_parent_id, req.contextUserId]
+        );
+        if (!parent) break;
+        rootId = parent.id;
+        cur = parent;
+      }
+      // BFS down from root collecting every descendant.
+      const chainIds = new Set([rootId]);
+      let frontier = [rootId];
+      while (frontier.length > 0) {
+        const placeholders = frontier.map(() => "?").join(",");
+        const kids = await query(
+          `SELECT id FROM transactions
+           WHERE user_id = ? AND recurring_parent_id IN (${placeholders})`,
+          [req.contextUserId, ...frontier]
+        );
+        frontier = [];
+        for (const k of kids) {
+          if (!chainIds.has(k.id)) {
+            chainIds.add(k.id);
+            frontier.push(k.id);
+          }
+        }
+      }
+      // Delete the whole chain in one statement.
+      const ids = [...chainIds];
+      const placeholders = ids.map(() => "?").join(",");
+      const r = await query(
+        `DELETE FROM transactions WHERE user_id = ? AND id IN (${placeholders})`,
+        [req.contextUserId, ...ids]
+      );
+      // Scheduled rows never touched account balances, so no balance
+      // reversal needed. Attachments on scheduled rows shouldn't exist
+      // (child rows can't hold attachments per the splits rule) but
+      // clean up defensively.
+      if (existing.attachment_path) {
+        try { await fs.unlink(path.join(ATTACHMENTS_ROOT, existing.attachment_path)); }
+        catch { /* ignore */ }
+      }
+      return { ok: true, deleted: r.affectedRows || ids.length, chain: true };
+    }
+
+    // ── Single-row delete (default) ──────────────────────────────────
+    // If this row is a recurring chain member (but scope != chain),
+    // rebind any direct children so the chain survives the removal.
+    // Children get the deleted row's parent as their new parent — the
+    // chain contracts by one node rather than fragmenting into orphans.
+    if (existing.is_scheduled
+        && existing.recurring_kind
+        && existing.recurring_kind !== "none") {
+      await query(
+        `UPDATE transactions SET recurring_parent_id = ?
+         WHERE user_id = ? AND recurring_parent_id = ?`,
+        [existing.recurring_parent_id, req.contextUserId, existing.id]
+      );
+    }
     await query("DELETE FROM transactions WHERE id = ? AND user_id = ?",
       [req.params.id, req.contextUserId]);
-    if (existing && !existing.is_scheduled) {
+    if (!existing.is_scheduled) {
       await adjustManualAccountBalance(req.contextUserId, existing.account_id, -Number(existing.amount));
     }
     // Best-effort file cleanup — a broken file left on disk isn't fatal
     // (surfaces as a 404 on next fetch) but we prefer not to leak.
-    if (existing?.attachment_path) {
+    if (existing.attachment_path) {
       try { await fs.unlink(path.join(ATTACHMENTS_ROOT, existing.attachment_path)); }
       catch { /* ignore */ }
     }
-    return { ok: true };
+    // After deleting a single occurrence from a recurring chain, spawn
+    // any missing future occurrences so the 90-day horizon stays full.
+    // Idempotent and bounded — see ensureRecurringOccurrences.
+    if (existing.is_scheduled
+        && existing.recurring_kind
+        && existing.recurring_kind !== "none") {
+      try { await ensureRecurringOccurrences(req.contextUserId); }
+      catch (e) { req.log.warn({ err: e.message }, "ensureRecurringOccurrences failed after chain-member delete"); }
+    }
+    return { ok: true, deleted: 1, chain: false };
   });
 
   app.get("/by-category", async (req) => {
@@ -885,13 +1054,23 @@ export default async function (app) {
       const endYm = `${endMonth.getFullYear()}-${String(endMonth.getMonth() + 1).padStart(2, "0")}`;
 
       // Scheduled transactions in window.
+      //
+      // Filters match the historic query above (credit excluded, transfers
+      // excluded, voided excluded) so the dashed forecast extension on the
+      // Cashflow KPI lines up with the solid historic bars. Without these
+      // the forecast silently inflated with scheduled transfers, voided
+      // scheduled rows, and scheduled credit-card activity.
       const scheduled = await query(
-        `SELECT DATE_FORMAT(date, '%Y-%m') AS month,
-                SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) AS income,
-                SUM(CASE WHEN amount < 0 THEN ABS(amount) ELSE 0 END) AS spending
-         FROM transactions
-         WHERE user_id = ? AND is_scheduled = 1
-           AND DATE_FORMAT(date, '%Y-%m') BETWEEN ? AND ?
+        `SELECT DATE_FORMAT(t.date, '%Y-%m') AS month,
+                SUM(CASE WHEN t.amount > 0 THEN t.amount ELSE 0 END) AS income,
+                SUM(CASE WHEN t.amount < 0 THEN ABS(t.amount) ELSE 0 END) AS spending
+         FROM transactions t
+         LEFT JOIN accounts a ON a.id = t.account_id
+         WHERE t.user_id = ? AND t.is_scheduled = 1
+           AND (a.type IS NULL OR a.type <> 'credit')
+           AND (t.is_transfer = 0 OR t.is_transfer IS NULL)
+           AND t.voided_at IS NULL
+           AND DATE_FORMAT(t.date, '%Y-%m') BETWEEN ? AND ?
          GROUP BY month`,
         [req.contextUserId, startYm, endYm]
       );
@@ -947,11 +1126,28 @@ export default async function (app) {
        ON DUPLICATE KEY UPDATE category = VALUES(category)`,
       [req.contextUserId, merchant, category]
     );
-    // Apply retroactively to all matching transactions for THIS user only
+    // Apply retroactively to all matching transactions for THIS user only.
+    // Uses LIKE so a rule saved as "venmo" also catches past rows stored
+    // as "VENMO *ABC" / "venmo *xyz" etc. — Plaid varies the merchant
+    // string per txn even for the same vendor, which is also why the
+    // sync.js lookup falls back to substring matching. Guard against a
+    // rule key under 3 chars to avoid accidental mass-updates.
+    const key = (merchant || "").trim();
+    if (key.length < 3) {
+      // Fall back to exact for very short strings so a 1-2 char rule
+      // can't accidentally re-category half the register.
+      const r = await query(
+        `UPDATE transactions SET category = ?
+         WHERE user_id = ? AND merchant = ?`,
+        [category, req.contextUserId, merchant]
+      );
+      return { ok: true, updated: r.affectedRows || 0 };
+    }
+    const like = `%${key.replace(/[\\%_]/g, c => "\\" + c)}%`;
     const r = await query(
       `UPDATE transactions SET category = ?
-       WHERE user_id = ? AND merchant = ?`,
-      [category, req.contextUserId, merchant]
+       WHERE user_id = ? AND LOWER(merchant) LIKE LOWER(?)`,
+      [category, req.contextUserId, like]
     );
     return { ok: true, updated: r.affectedRows || 0 };
   });
@@ -984,29 +1180,41 @@ export default async function (app) {
     );
     // Back-fill: force existing rows to the target type. Signs mirror the
     // manual /classify endpoint so unrelated aggregates behave correctly.
+    //
+    // Match rows via case-insensitive LIKE on the saved merchant string
+    // so variant Plaid merchant names (e.g. "venmo" rule catches past
+    // "VENMO *ABC" / "venmo *xyz") all get updated — mirrors the sync.js
+    // substring fallback. Short keys (<3 chars) fall back to exact match
+    // so a 1-2 char rule can't accidentally flip half the register.
+    const key = (merchant || "").trim();
+    const useLike = key.length >= 3;
+    const whereSql = useLike
+      ? "WHERE user_id = ? AND LOWER(merchant) LIKE LOWER(?) AND voided_at IS NULL"
+      : "WHERE user_id = ? AND merchant = ? AND voided_at IS NULL";
+    const whereArg = useLike
+      ? `%${key.replace(/[\\%_]/g, c => "\\" + c)}%`
+      : merchant;
     let updated = 0;
     if (type === "transfer") {
       const r = await query(
-        `UPDATE transactions
-         SET is_transfer = 1
-         WHERE user_id = ? AND merchant = ? AND voided_at IS NULL`,
-        [req.contextUserId, merchant]
+        `UPDATE transactions SET is_transfer = 1 ${whereSql}`,
+        [req.contextUserId, whereArg]
       );
       updated = r.affectedRows || 0;
     } else if (type === "income") {
       const r = await query(
         `UPDATE transactions
          SET is_transfer = 0, transfer_group_id = NULL, amount = ABS(amount)
-         WHERE user_id = ? AND merchant = ? AND voided_at IS NULL`,
-        [req.contextUserId, merchant]
+         ${whereSql}`,
+        [req.contextUserId, whereArg]
       );
       updated = r.affectedRows || 0;
     } else if (type === "expense") {
       const r = await query(
         `UPDATE transactions
          SET is_transfer = 0, transfer_group_id = NULL, amount = -ABS(amount)
-         WHERE user_id = ? AND merchant = ? AND voided_at IS NULL`,
-        [req.contextUserId, merchant]
+         ${whereSql}`,
+        [req.contextUserId, whereArg]
       );
       updated = r.affectedRows || 0;
     }

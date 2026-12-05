@@ -28,7 +28,7 @@ import {
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import { useToast, ConfirmDialog } from "../components/overlays.jsx";
-import { fmt } from "../utils/format.js";
+import { fmt , todayLocal } from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 import { KpiCard } from "../components/primitives.jsx";
 
@@ -250,11 +250,11 @@ function LotsPanel({ securityId, accountId, theme, darkMode, toast }) {
 }
 
 function LotFormSheet({ open, onClose, securityId, accountId, theme, darkMode, toast, onSaved }) {
-  const [form, setForm] = useState({ acquired_date: new Date().toISOString().slice(0, 10),
+  const [form, setForm] = useState({ acquired_date: todayLocal(),
     quantity: "", cost_basis_per_share: "", notes: "", reinvest: false });
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    if (open) setForm({ acquired_date: new Date().toISOString().slice(0, 10),
+    if (open) setForm({ acquired_date: todayLocal(),
       quantity: "", cost_basis_per_share: "", notes: "", reinvest: false });
   }, [open]);
   const inputCls = `w-full px-3 py-2 ${theme.inputBg} border ${theme.border} rounded-xl text-sm focus:outline-none focus:border-violet-500`;
@@ -330,12 +330,12 @@ function LotFormSheet({ open, onClose, securityId, accountId, theme, darkMode, t
 }
 
 function DisposeFormSheet({ open, onClose, lot, currentPrice, theme, darkMode, toast, onSaved }) {
-  const [form, setForm] = useState({ disposal_date: new Date().toISOString().slice(0, 10),
+  const [form, setForm] = useState({ disposal_date: todayLocal(),
     quantity: "", price_per_share: "", notes: "" });
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (open && lot) setForm({
-      disposal_date: new Date().toISOString().slice(0, 10),
+      disposal_date: todayLocal(),
       quantity: String(lot.remainingQuantity || ""),
       price_per_share: String(currentPrice || ""),
       notes: "",

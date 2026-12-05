@@ -48,7 +48,7 @@ import {
 import { useAuth } from "../hooks/useAuth.js";
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
-import { fmt, fmtShort, kpiRangeToDates } from "../utils/format.js";
+import { fmt, fmtShort, kpiRangeToDates , todayLocal } from "../utils/format.js";
 import { CAT_ICONS, CAT_COLORS } from "../constants/categories.js";
 import { AnimatedNumber, KpiCard } from "../components/primitives.jsx";
 import {
@@ -91,6 +91,22 @@ function NetWorthChart({ theme, darkMode, variant = "hero" }) {
   const min = points.length ? Math.min(...points.map(p => p.net)) : 0;
   const max = points.length ? Math.max(...points.map(p => p.net)) : 0;
   const padding = Math.max((max - min) * 0.1, 100);
+
+  // Detect multi-year spans so the x-axis tick formatter shows a short
+  // year suffix ("12-05 '26") instead of ambiguous "12-05" when the
+  // chart crosses New Year's. Especially visible on ALL / 1Y ranges.
+  const dateYears = new Set();
+  for (const p of points) {
+    const y = (p.date || "").slice(0, 4);
+    if (y) dateYears.add(y);
+  }
+  const netMultiYear = dateYears.size > 1;
+  const netTickFormatter = d => {
+    const base = String(d || "").slice(5);  // "MM-DD"
+    if (!netMultiYear) return base;
+    const yy = String(d || "").slice(2, 4); // "26"
+    return `${base} '${yy}`;
+  };
 
   const isHero = variant === "hero";
 
@@ -194,7 +210,7 @@ function NetWorthChart({ theme, darkMode, variant = "hero" }) {
                 </linearGradient>
               </defs>
               <XAxis dataKey="date" tick={{ fontSize: 11 }} stroke={theme.chartAxis}
-                     tickFormatter={d => d.slice(5)} minTickGap={40} />
+                     tickFormatter={netTickFormatter} minTickGap={40} />
               <YAxis tick={{ fontSize: 11 }} stroke={theme.chartAxis}
                      tickFormatter={fmtShort} domain={[min - padding, max + padding]} />
               <Tooltip contentStyle={tipStyle} formatter={v => fmt(v)} />
@@ -367,10 +383,27 @@ function CashflowCard({ theme, darkMode, expanded, onExpand, showForecast, onFor
   // Split each month into (income, spending) + (forecastIncome,
   // forecastSpending). Recharts renders both series with different
   // stroke styles so past + future read as one continuous shape.
+  // Detect whether the data spans multiple calendar years. If yes, the
+  // x-axis tick formatter below swaps from "MM" to "MM 'YY" so Dec 2026
+  // and Jan 2027 don't both read as unlabelled "12" / "01" with no
+  // indication they're different years.
+  const years = new Set();
+  for (const c of rows) {
+    const y = (c.month || "").slice(0, 4);
+    if (y) years.add(y);
+  }
+  const multiYear = years.size > 1;
   const data = rows.map(c => {
     const isForecast = !!c.forecast;
+    const ym = c.month || "";
+    // When data spans multiple years, surface the year as a two-digit
+    // suffix ("01 '27") so the x-axis stays readable without doubling
+    // the tick width.
+    const label = multiYear && ym.length >= 7
+      ? `${ym.slice(5)} '${ym.slice(2, 4)}`
+      : (ym.slice(5) || ym);
     return {
-      month: (c.month || "").slice(5) || c.month,
+      month: label,
       income: isForecast ? null : Number(c.income),
       spending: isForecast ? null : Number(c.spending),
       forecastIncome:   isForecast ? Number(c.income)   : null,
@@ -480,7 +513,7 @@ function CashflowCard({ theme, darkMode, expanded, onExpand, showForecast, onFor
 // with a "[Forecast]" tag so the user can find + delete these later. Uses
 // the existing scheduled endpoint — no new backend surface.
 function OneOffAdjustmentSheet({ open, onClose, onSaved, theme, darkMode }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayLocal();
   const [form, setForm] = useState({ date: today, label: "", amount: "", direction: "out" });
   const [saving, setSaving] = useState(false);
   const inputCls = `w-full px-3 py-2 ${theme.inputBg} border ${theme.border} rounded-xl text-sm focus:outline-none focus:border-violet-500`;

@@ -31,7 +31,7 @@ import { api } from "../api/client.js";
 import { useToast, ConfirmDialog } from "../components/overlays.jsx";
 import {
   fmt, fmtCadence, fmtPeriodLabel, getBudgetPeriods,
-} from "../utils/format.js";
+, todayLocal } from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 import { AssetsPanel } from "./assets.jsx";
 import { PlaidLinkButton } from "../components/PlaidLinkButton.jsx";
@@ -44,7 +44,7 @@ import { PlaidLinkButton } from "../components/PlaidLinkButton.jsx";
 // every cleared transaction so a future reconciliation can't re-tick them.
 function ReconcileSheet({ open, onClose, account, theme, darkMode, toast, onFinalize }) {
   const [phase, setPhase] = useState("start"); // "start" | "draft" | "locked"
-  const [statementDate, setStatementDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [statementDate, setStatementDate] = useState(() => todayLocal());
   const [endingBalance, setEndingBalance] = useState("");
   const [rec, setRec] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -54,7 +54,7 @@ function ReconcileSheet({ open, onClose, account, theme, darkMode, toast, onFina
   useEffect(() => {
     if (!open) {
       setPhase("start"); setRec(null);
-      setEndingBalance(""); setStatementDate(new Date().toISOString().slice(0, 10));
+      setEndingBalance(""); setStatementDate(todayLocal());
     }
   }, [open]);
 

@@ -57,7 +57,7 @@ import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import {
   fmt, fmtShort, fmtPeriodLabel, fmtCadence, getBudgetPeriods,
-} from "../utils/format.js";
+, todayLocal } from "../utils/format.js";
 import { CAT_ICONS, CAT_COLORS } from "../constants/categories.js";
 import { AnimatedNumber, ProgressBar } from "../components/primitives.jsx";
 import { PendingPill } from "../components/pills.jsx";
@@ -653,7 +653,7 @@ function BudgetsTab({ theme, darkMode, toast }) {
     amount: "",
     period: "monthly",
     periodDays: 7,
-    periodStart: new Date().toISOString().slice(0, 10),
+    periodStart: todayLocal(),
   });
 
   const isCustomCat = form.category === "__custom__";
@@ -678,7 +678,7 @@ function BudgetsTab({ theme, darkMode, toast }) {
     setForm({
       kind: "category", category: "", custom: "", accountId: "",
       amount: "", period: "monthly", periodDays: 7,
-      periodStart: new Date().toISOString().slice(0, 10),
+      periodStart: todayLocal(),
     });
   };
 
@@ -694,7 +694,7 @@ function BudgetsTab({ theme, darkMode, toast }) {
       periodDays: b.period_days || 30,
       periodStart: b.period_start
         ? new Date(b.period_start).toISOString().slice(0, 10)
-        : new Date().toISOString().slice(0, 10),
+        : todayLocal(),
     });
     setShowAdd(true);
   };
@@ -970,7 +970,7 @@ function BudgetsTab({ theme, darkMode, toast }) {
           periodDays: trackers?.income?.periodDays || 7,
           // Use the user's STORED anchor (e.g. "every Tuesday from 2026-01-13"),
           // not today. Without this the form would reset to today every open.
-          periodStart: trackers?.income?.periodAnchor || new Date().toISOString().slice(0, 10),
+          periodStart: trackers?.income?.periodAnchor || todayLocal(),
         })} />
 
       {/* Credit tracker — only if credit account(s) exist.
@@ -985,7 +985,7 @@ function BudgetsTab({ theme, darkMode, toast }) {
             kind: "credit",
             period: trackers.credit.period || "monthly",
             periodDays: trackers.credit.periodDays || 7,
-            periodStart: trackers.credit.periodAnchor || new Date().toISOString().slice(0, 10),
+            periodStart: trackers.credit.periodAnchor || todayLocal(),
           })} />
       )}
 

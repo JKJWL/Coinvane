@@ -171,11 +171,21 @@ export default async function (app) {
     } else if (range === "ytd") {
       start = new Date(now.getFullYear(), 0, 1);
     } else if (range === "1m") {
-      start = new Date(now); start.setMonth(now.getMonth() - 1);
+      // Day-clamping addMonths — bare setMonth(-1) on Mar 31 would roll
+      // to Mar 3 (Feb 31 overflow), returning 28 days of data instead of
+      // a month. Same fix as bill-utils.js::addMonths.
+      start = new Date(now); start.setDate(1); start.setMonth(now.getMonth() - 1);
+      const lastDay = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+      start.setDate(Math.min(now.getDate(), lastDay));
     } else if (range === "3m") {
-      start = new Date(now); start.setMonth(now.getMonth() - 3);
+      start = new Date(now); start.setDate(1); start.setMonth(now.getMonth() - 3);
+      const lastDay = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+      start.setDate(Math.min(now.getDate(), lastDay));
     } else if (range === "1y") {
-      start = new Date(now); start.setFullYear(now.getFullYear() - 1);
+      // Feb 29 2024 - 1y on a non-leap today → Feb 28 2023 (clamped).
+      start = new Date(now); start.setDate(1); start.setFullYear(now.getFullYear() - 1);
+      const lastDay = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+      start.setDate(Math.min(now.getDate(), lastDay));
     } else if (range === "all") {
       const oldest = await queryOne(
         "SELECT MIN(date) AS d FROM transactions WHERE user_id = ?", [req.contextUserId]
@@ -203,11 +213,24 @@ export default async function (app) {
     const currentNet = accountsNet + assetsNet;
 
     // Pull all transactions in the window; we walk forward from start.
+    //
+    // CRITICAL: exclude scheduled rows. currentNet above reflects REAL
+    // account balances only (manual-account adjust fires on non-
+    // scheduled inserts only; Plaid balances are Plaid-reported).
+    // If scheduled rows were summed into totalDelta, the back-computed
+    // "net at start" (= currentNet - totalDelta) would shift by the
+    // entire future-scheduled chain, dragging the historic chart
+    // visibly into the negative. User-reported bug: a weekly $690
+    // paycheck template spawned ~13 future rows worth ~$8,970 of
+    // scheduled income and the chart went from +$900 to -$8,000. Same
+    // exclusion applies to voided rows (already in the WHERE).
     const startStr = start.toISOString().slice(0, 10);
     const txns = await query(
       `SELECT date, SUM(amount) AS delta
        FROM transactions
-       WHERE user_id = ? AND date >= ? AND voided_at IS NULL
+       WHERE user_id = ? AND date >= ?
+         AND voided_at IS NULL
+         AND (is_scheduled = 0 OR is_scheduled IS NULL)
        GROUP BY date ORDER BY date ASC`,
       [req.contextUserId, startStr]
     );

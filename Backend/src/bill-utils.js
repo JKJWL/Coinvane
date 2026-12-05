@@ -16,7 +16,30 @@ export function isoDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
-function addMonths(d, n) { const x = new Date(d); x.setMonth(x.getMonth() + n); return x; }
+
+// Day-of-month-preserving addMonths. Naive `setMonth(m + 1)` on Jan 31
+// becomes Feb 31 → auto-overflows to Mar 3, which permanently drifts the
+// cycle forward and skips February entirely. Users with monthly bills
+// anchored on the 29th/30th/31st (mortgages, rent, utilities, car
+// payments) would see a whole missed cycle every ~4 months.
+//
+// Fix: step by first-of-month, then clamp the day to the target month's
+// actual length (Feb 28/29, Apr/Jun/Sep/Nov 30, etc.). Jan 31 + 1mo =
+// Feb 28 (or Feb 29 leap); subsequent +1mo = Mar 28 — historically this
+// was "sticky" end-of-month behavior but we do NOT restore the 31 later
+// because there's no safe way to know whether the user intended "last
+// day of month" or "specific day = 31". If the user wants end-of-month,
+// they can explicitly edit the anchor to the 28th (or we add a
+// cycle_anchor_mode = "last_day_of_month" column later).
+function addMonths(d, n) {
+  const x = new Date(d);
+  const targetDay = x.getDate();
+  x.setDate(1);                        // prevent overflow during setMonth
+  x.setMonth(x.getMonth() + n);
+  const lastDayOfTarget = new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate();
+  x.setDate(Math.min(targetDay, lastDayOfTarget));
+  return x;
+}
 
 // Given a bill (cycle, cycle_days, cycle_anchor) and a starting date,
 // return { cycle_start, cycle_end, due_date } for the cycle whose window

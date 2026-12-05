@@ -52,7 +52,7 @@ import {
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import { useToast, ConfirmDialog } from "../components/overlays.jsx";
-import { fmt } from "../utils/format.js";
+import { fmt , todayLocal } from "../utils/format.js";
 import { CAT_ICONS, CAT_COLORS } from "../constants/categories.js";
 import { Toggle } from "../components/primitives.jsx";
 import { Sheet } from "../components/Sheet.jsx";
@@ -69,7 +69,7 @@ import {
 function TransferSheet({ open, onClose, accounts, theme, darkMode, toast, onSaved }) {
   const [form, setForm] = useState(() => ({
     from_account_id: "", to_account_id: "", amount: "",
-    date: new Date().toISOString().slice(0, 10), note: "",
+    date: todayLocal(), note: "",
   }));
   const [saving, setSaving] = useState(false);
   const inputCls = `w-full px-3 py-2 ${theme.inputBg} border ${theme.border} rounded-xl text-sm focus:outline-none focus:border-violet-500`;
@@ -77,7 +77,7 @@ function TransferSheet({ open, onClose, accounts, theme, darkMode, toast, onSave
     if (!open) return;
     setForm({
       from_account_id: "", to_account_id: "", amount: "",
-      date: new Date().toISOString().slice(0, 10), note: "",
+      date: todayLocal(), note: "",
     });
   }, [open]);
   const save = async () => {
@@ -268,7 +268,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
   const [showScheduleForm, setShowScheduleForm] = useState(false);
   // Copy-and-schedule flow: seed the schedule form from an existing txn.
   const [copyFrom, setCopyFrom] = useState(null);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayLocal();
   const [form, setForm] = useState({
     date: today, merchant: "", amount: "", category: "Other",
     account_id: "", note: "", sign: "out", check_number: "",
@@ -282,13 +282,48 @@ function TransactionsTab({ theme, darkMode, toast }) {
   }, []);
   useEffect(() => { loadScheduled(); }, [loadScheduled, transactions]);
 
+  // Recurring scheduled rows prompt the chain-vs-single choice via a
+  // themed modal (state below); everything else uses the plain
+  // window.confirm. chainCount is stamped by the collapsed /scheduled
+  // endpoint — > 1 means this row is the head of a recurring chain.
+  const [chainDeleteOpen, setChainDeleteOpen] = useState(false);
   const deleteTransaction = async () => {
     if (!detail) return;
+    if (detail.isScheduled && detail.chainCount > 1) {
+      setChainDeleteOpen(true);
+      return;
+    }
     if (!window.confirm(`Delete "${detail.merchant}" for ${fmt(Math.abs(Number(detail.amount)))}?`)) return;
     setDeleting(true);
     try {
       await api.deleteTransaction(detail.id);
       toast?.("Transaction deleted", "success");
+      setDetail(null);
+      refreshTxnMutation();
+    } catch (e) {
+      toast?.("Failed: " + (e.message || ""), "error");
+    } finally { setDeleting(false); }
+  };
+
+  // Separate handler for the two chain-delete buttons. scope: "one" |
+  // "chain". "one" removes just the next upcoming occurrence; the next
+  // cron tick (or the inline ensureRecurringOccurrences call on the
+  // backend) will re-fill the horizon so the chain keeps running.
+  // "chain" removes every scheduled row in the recurring series —
+  // backend walks recurring_parent_id both directions.
+  const doChainDelete = async (scope) => {
+    if (!detail) return;
+    setDeleting(true);
+    try {
+      const res = await api.deleteTransaction(detail.id, scope === "chain" ? { scope: "chain" } : {});
+      const n = Number(res?.deleted) || 0;
+      toast?.(
+        scope === "chain"
+          ? `Deleted the whole series (${n} occurrence${n === 1 ? "" : "s"})`
+          : "Deleted just this occurrence",
+        "success"
+      );
+      setChainDeleteOpen(false);
       setDetail(null);
       refreshTxnMutation();
     } catch (e) {
@@ -743,8 +778,12 @@ function TransactionsTab({ theme, darkMode, toast }) {
                       ) : null}
                       {s.recurringKind && s.recurringKind !== "none" ? (
                         <span className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${darkMode ? "bg-slate-800 text-slate-300" : "bg-slate-100 text-slate-600"}`}
-                          title="Repeats — next occurrence spawns when adopted">
-                          <Repeat className="w-2.5 h-2.5" /> {s.recurringKind === "custom" ? `every ${s.recurringDays}d` : s.recurringKind}
+                          title={s.chainCount > 1
+                            ? `Repeats ${s.recurringKind === "custom" ? `every ${s.recurringDays}d` : s.recurringKind} — ${s.chainCount - 1} more scheduled in the background. Only the next occurrence shows here.`
+                            : "Repeats — next occurrence spawns when adopted"}>
+                          <Repeat className="w-2.5 h-2.5" />
+                          {s.recurringKind === "custom" ? `every ${s.recurringDays}d` : s.recurringKind}
+                          {s.chainCount > 1 ? ` · +${s.chainCount - 1} more` : null}
                         </span>
                       ) : null}
                     </div>
@@ -1770,6 +1809,58 @@ function TransactionsTab({ theme, darkMode, toast }) {
         toast={toast}
         onSaved={() => { setShowScheduleForm(false); setCopyFrom(null); loadScheduled(); refreshTxnMutation(); }}
       />
+
+      {/* Chain-delete prompt for recurring scheduled rows.
+          Opens when the user hits Delete on a scheduled row whose
+          chainCount > 1 (meaning the /scheduled endpoint collapsed
+          N future occurrences into this single list item). Offers
+          two actions: delete just this one (the next occurrence;
+          backend rebinds children + re-spawns to keep horizon full),
+          or delete the whole series (walks recurring_parent_id both
+          directions and removes every row). */}
+      <Sheet open={chainDeleteOpen}
+        onClose={() => !deleting && setChainDeleteOpen(false)}
+        title="Delete recurring scheduled transaction"
+        theme={theme}>
+        <div className="space-y-4">
+          <div className={`text-sm ${theme.textMuted}`}>
+            This is part of a recurring series — {detail?.chainCount || 0} occurrences
+            are scheduled{detail?.recurringKind
+              ? ` (${detail.recurringKind === "custom"
+                   ? `every ${detail.recurringDays}d`
+                   : detail.recurringKind})`
+              : ""}.
+            Pick one:
+          </div>
+          <button type="button"
+            disabled={deleting}
+            onClick={() => doChainDelete("one")}
+            className={`w-full text-left p-3 rounded-xl border ${theme.border} ${theme.hover} disabled:opacity-60`}>
+            <div className="font-semibold text-sm">Delete just this one</div>
+            <div className={`text-xs ${theme.textSubtle} mt-0.5`}>
+              Removes the next upcoming occurrence only. The series keeps running
+              and a new future occurrence backfills the end of the chain.
+            </div>
+          </button>
+          <button type="button"
+            disabled={deleting}
+            onClick={() => doChainDelete("chain")}
+            className={`w-full text-left p-3 rounded-xl border-2 border-rose-500/40 bg-rose-500/5 ${theme.hover} disabled:opacity-60`}>
+            <div className="font-semibold text-sm text-rose-500">Delete the whole series</div>
+            <div className={`text-xs ${theme.textSubtle} mt-0.5`}>
+              Removes all {detail?.chainCount || 0} scheduled occurrences and stops
+              the recurrence entirely. Past rows already adopted by Plaid are
+              NOT affected (they're real transactions, not scheduled).
+            </div>
+          </button>
+          <button type="button"
+            disabled={deleting}
+            onClick={() => setChainDeleteOpen(false)}
+            className={`w-full py-2 rounded-xl text-sm font-medium ${theme.textSubtle} disabled:opacity-60`}>
+            Cancel
+          </button>
+        </div>
+      </Sheet>
     </div>
   );
 }
@@ -2124,7 +2215,7 @@ function PaystubSection({
 // action → prefills from an existing transaction so the user only has to
 // pick a future date). Both entry points route through the same submit path.
 function ScheduleSheet({ open, onClose, copyFrom, accounts, catList, theme, darkMode, toast, onSaved }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayLocal();
   const initial = () => copyFrom
     ? {
         date: today, // future date is the whole point — never keep the source's date

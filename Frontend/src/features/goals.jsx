@@ -126,7 +126,7 @@ function GoalsTab({ theme, darkMode, toast }) {
           const linked = g.accountId != null;
           return (
             <motion.div key={g.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
-              className={`${theme.surface} border ${theme.border} rounded-2xl p-5`}>
+              className={`${theme.surface} border ${theme.border} rounded-2xl p-5 min-w-0 overflow-hidden`}>
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className={`w-10 h-10 rounded-xl ${bg} flex items-center justify-center flex-shrink-0`}>

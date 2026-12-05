@@ -41,6 +41,32 @@ export function stripDedupMarker(body) {
 // Used by NetWorthChart, Cashflow, Spending-by-category to translate the
 // "mtd/ytd/1m/3m/1y/all" chip row into query-string bounds. Returns an
 // empty object for "all" (= no date filter) so the caller can spread it.
+// Today's date as "YYYY-MM-DD" in the USER's local timezone — NOT UTC.
+//
+// Why this matters: `new Date().toISOString().slice(0, 10)` returns UTC.
+// For a user in America (negative-UTC), at 7 PM EST on Dec 31 the UTC
+// date is already Jan 1 — so a form's "today" default comes out as
+// Jan 1, dropping a transaction into the wrong tax year / wrong budget
+// period / wrong YoY bucket. Same off-by-one hits any evening in a
+// negative-UTC timezone, year boundary just makes it most visible.
+//
+// Mirrors backend `budget-utils.js::isoDate` which exists for the same
+// reason. Use this ANYWHERE a form needs "today" to mean the user's
+// local calendar today.
+export function todayLocal() {
+  return isoDateLocal(new Date());
+}
+
+// Format a Date instance as "YYYY-MM-DD" using LOCAL getters. Safe
+// for any Date (not just "now"). Zero-padded so string comparison +
+// DATE_FORMAT lexicographic ordering works across month/year boundary.
+export function isoDateLocal(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export function kpiRangeToDates(range) {
   if (!range || range === "all") return {};
   const now = new Date();
@@ -52,8 +78,14 @@ export function kpiRangeToDates(range) {
     from = `${now.getFullYear()}-01-01`;
   } else if (range === "1m" || range === "3m" || range === "1y") {
     const months = { "1m": 1, "3m": 3, "1y": 12 }[range];
+    // Day-clamping setMonth — bare `d.setMonth(d.getMonth() - 1)` on
+    // Mar 31 rolls to Mar 3 (via Feb 31 overflow) and returns 28 days
+    // instead of a month. Clamp to the target month's actual length.
     const d = new Date(now);
+    d.setDate(1);
     d.setMonth(d.getMonth() - months);
+    const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(now.getDate(), lastDay));
     from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
   return from ? { from, to } : {};

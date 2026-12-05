@@ -33,7 +33,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Plus } from "lucide-react";
 import { api } from "../api/client.js";
-import { fmt } from "../utils/format.js";
+import { fmt , todayLocal } from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 
 // ─── ASSET_KINDS ──────────────────────────────────────────────────────
@@ -178,7 +178,7 @@ export function AssetDamageSheet({ open, onClose, asset, theme, darkMode, toast,
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState({
-    event_date: new Date().toISOString().slice(0, 10),
+    event_date: todayLocal(),
     description: "",
     value_impact: "",
     kind: "damage",
@@ -189,7 +189,7 @@ export function AssetDamageSheet({ open, onClose, asset, theme, darkMode, toast,
   useEffect(() => {
     if (!open || !asset) return;
     setForm({
-      event_date: new Date().toISOString().slice(0, 10),
+      event_date: todayLocal(),
       description: "", value_impact: "", kind: "damage",
     });
     setLoading(true);
@@ -322,7 +322,7 @@ export function AssetFormSheet({ open, onClose, editing, theme, darkMode, toast,
     if (editing) {
       setForm({
         name: editing.name || "", kind: editing.kind || "other",
-        acquired_date: editing.acquiredDate?.slice(0, 10) || new Date().toISOString().slice(0, 10),
+        acquired_date: editing.acquiredDate?.slice(0, 10) || todayLocal(),
         acquired_value: String(editing.acquiredValue ?? ""),
         current_value: String(editing.currentValue ?? ""),
         salvage_value: String(editing.salvageValue ?? "0"),
@@ -488,7 +488,7 @@ export function AssetFormSheet({ open, onClose, editing, theme, darkMode, toast,
 export function defaultAssetForm() {
   return {
     name: "", kind: "vehicle",
-    acquired_date: new Date().toISOString().slice(0, 10),
+    acquired_date: todayLocal(),
     acquired_value: "", current_value: "",
     salvage_value: "0", useful_life_years: "5",
     depreciation_method: "none", declining_rate: "20",

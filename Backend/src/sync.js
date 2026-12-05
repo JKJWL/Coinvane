@@ -89,12 +89,38 @@ export async function syncTransactions(userId, itemId, accessToken) {
   // override a Plaid mis-classification (e.g. an ATM cashback that Plaid
   // keeps flagging as TRANSFER_OUT) once and have every future sync
   // agree. (Per-user; never reads/writes another user's rules.)
-  const ruleMap = new Map(
-    (await query(
-      "SELECT merchant, category, forced_type FROM merchant_rules WHERE user_id = ?",
-      [userId]
-    )).map(r => [r.merchant.toLowerCase(), { category: r.category, forced: r.forced_type || null }])
+  //
+  // We store BOTH an exact-match Map (hot path) AND a sorted list of
+  // (key, rule) pairs for substring fallback. Why: Plaid returns varying
+  // merchant strings for the same vendor — a rule saved as "venmo" has
+  // to match a future "venmo *john doe payment", "venmo *xyz", etc.
+  // Without this, the user's reclassify looks like it only worked on
+  // the specific past row they opened. Longest-substring-wins so a more
+  // specific rule ("venmo *groceries") beats a general one ("venmo")
+  // when both match. Sorted longest-first for deterministic order.
+  const ruleRows = await query(
+    "SELECT merchant, category, forced_type FROM merchant_rules WHERE user_id = ?",
+    [userId]
   );
+  const ruleMap = new Map(
+    ruleRows.map(r => [r.merchant.toLowerCase(), { category: r.category, forced: r.forced_type || null }])
+  );
+  const ruleListByLength = ruleRows
+    .map(r => ({ key: r.merchant.toLowerCase(), rule: { category: r.category, forced: r.forced_type || null } }))
+    .sort((a, b) => b.key.length - a.key.length);
+  const findMerchantRule = (incomingMerchantLc) => {
+    // Exact first (common path when Plaid's merchant_name is clean).
+    const exact = ruleMap.get(incomingMerchantLc);
+    if (exact) return exact;
+    // Substring fallback: longest rule key that appears inside the
+    // incoming merchant string. Requires a minimum of 3 chars so a
+    // 1-2 char rule can't accidentally match everything.
+    for (const entry of ruleListByLength) {
+      if (entry.key.length < 3) continue;
+      if (incomingMerchantLc.includes(entry.key)) return entry.rule;
+    }
+    return undefined;
+  };
 
   // Track pending vs posted counts for diagnostics. The toast / worker
   // log shows these so the user can verify pending transactions are
@@ -119,7 +145,9 @@ export async function syncTransactions(userId, itemId, accessToken) {
     // User-defined rule takes precedence over Plaid's category. If the
     // user also stamped a forced_type on the rule, that overrides Plaid's
     // transfer classification too (see forced_type handling below).
-    const rule = ruleMap.get(merchant.toLowerCase());
+    // findMerchantRule handles substring matches so a rule saved as
+    // "venmo" catches future "VENMO *ABC" / "venmo *xyz" variants.
+    const rule = findMerchantRule(merchant.toLowerCase());
     const finalCat = rule?.category || normalizeCategory(plaidCat, merchant);
     // Plaid tagged transfer (strong signal). We flag the row now so the
     // pairing pass below can match it up with the other side even if that
@@ -498,11 +526,20 @@ function advanceRecurringDate(dateStr, kind, days) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
   if (!m) return null;
   let y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
+  // Clamp a day-of-month to the actual length of (y, mo) in UTC.
+  // Used for monthly/yearly recurrence so Jan 31 + 1mo → Feb 28/29 (not
+  // Mar 3 via JS Date overflow), Feb 29 leap + 1yr → Feb 28 non-leap.
+  // Without this, a payroll anchored on the 31st silently drifts forward
+  // 2-3 days every month it crosses a shorter month.
+  const clampDay = (yr, mon, day) => {
+    const lastDay = new Date(Date.UTC(yr, mon + 1, 0)).getUTCDate();
+    return Math.min(day, lastDay);
+  };
   switch (kind) {
     case "weekly":      d += 7; break;
     case "biweekly":    d += 14; break;
-    case "monthly":     mo += 1; break;
-    case "yearly":      y += 1; break;
+    case "monthly":     mo += 1; d = clampDay(y, mo, d); break;
+    case "yearly":      y += 1; d = clampDay(y, mo, d); break;
     case "custom":      d += Math.max(1, Number(days) || 0); break;
     case "semimonthly": {
       // 1st ↔ 15th, snap to month end when needed.

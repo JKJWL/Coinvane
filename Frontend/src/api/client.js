@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { todayLocal } from "../utils/format.js";
 const API_URL = import.meta.env.VITE_API_URL || "/api";
 
 let authToken = localStorage.getItem("coinvane_token");
@@ -132,7 +133,7 @@ export const api = {
     }
     const cd = res.headers.get("content-disposition") || "";
     const m = /filename="?([^"]+)"?/i.exec(cd);
-    const filename = m?.[1] || `coinvane-${new Date().toISOString().slice(0,10)}.cvn`;
+    const filename = m?.[1] || `coinvane-${todayLocal()}.cvn`;
     const blob = await res.blob();
     // Trigger browser download without leaving the page.
     const url = URL.createObjectURL(blob);
@@ -213,7 +214,13 @@ export const api = {
   },
   createTransaction: (data) => request("POST", "/transactions", data),
   updateTransaction: (id, data) => request("PATCH", `/transactions/${id}`, data),
-  deleteTransaction: (id) => request("DELETE", `/transactions/${id}`),
+  // scope: undefined (default, single row) | "chain" (whole recurring
+  // series). The backend returns { ok, deleted, chain } so the caller
+  // can show "Deleted 13 scheduled occurrences" when needed.
+  deleteTransaction: (id, opts = {}) => {
+    const qs = opts.scope ? `?scope=${encodeURIComponent(opts.scope)}` : "";
+    return request("DELETE", `/transactions/${id}${qs}`);
+  },
   voidTransaction: (id) => request("POST", `/transactions/${id}/void`),
   unvoidTransaction: (id) => request("POST", `/transactions/${id}/unvoid`),
   payeeHint: (merchant) => request("GET", `/transactions/payee-hint?merchant=${encodeURIComponent(merchant)}`),

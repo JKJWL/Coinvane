@@ -19,7 +19,7 @@ import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { Check, Trash2, Calendar, Plus, Pencil, Target } from "lucide-react";
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
-import { fmt, daysBetween } from "../utils/format.js";
+import { fmt, daysBetween , todayLocal } from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 
 // ─── Bills Tab ────────────────────────────────────────────────────────────────
@@ -289,7 +289,7 @@ function BillFormSheet({ open, onClose, editing, accounts, categories, theme, da
         category: editing.category || "Bills",
         cycle: editing.cycle || "monthly",
         cycle_days: editing.cycle_days || 30,
-        cycle_anchor: editing.cycle_anchor?.slice(0, 10) || new Date().toISOString().slice(0, 10),
+        cycle_anchor: editing.cycle_anchor?.slice(0, 10) || todayLocal(),
         expected_amount: String(editing.expected_amount ?? ""),
         account_id: editing.account_id || "",
         autopay: !!editing.autopay,
