@@ -399,6 +399,94 @@ export async function generateNotifications(userId) {
 }
 
 /**
+ * Daily cron step — called from worker.js alongside generateNotifications.
+ * Finds marked-present rows older than the user's chosen threshold
+ * (notify_marked_present_stale_days ∈ {15, 30, 60, 90}) that Plaid has
+ * NOT yet adopted, and fires one in-app + push notification per row.
+ * `stale_notified_at` is stamped on each row so we never nag twice for
+ * the same row — if Plaid eventually adopts, that stamp gets cleared
+ * in tryAdoptManual; if the user un-marks, PATCH /:id/scheduled clears
+ * it; if they delete, the row goes with it.
+ *
+ * Priority 95 in pickTopPush (just below large_transaction=100). The
+ * daily cron runs the fanout; this step's push respects the same
+ * per-type per-day dedup via typesPushedToday + stampPushed.
+ */
+export async function notifyStaleMarkedPresent(userId) {
+  const prefs = await queryOne(
+    `SELECT notify_marked_present_stale AS enabled,
+            notify_marked_present_stale_days AS days,
+            notification_push
+     FROM users WHERE id = ?`,
+    [userId]
+  );
+  if (!prefs || !prefs.enabled) return [];
+  // Guard the days value to the allowed set — a bad value falls back
+  // to 60 rather than silently skipping or spamming.
+  const days = [15, 30, 60, 90].includes(Number(prefs.days))
+    ? Number(prefs.days)
+    : 60;
+  const stale = await query(
+    `SELECT t.id, t.date, t.merchant, t.amount,
+            t.manually_marked_present_at
+     FROM transactions t
+     WHERE t.user_id = ?
+       AND t.manually_marked_present_at IS NOT NULL
+       AND t.manually_marked_present_at < DATE_SUB(NOW(), INTERVAL ? DAY)
+       AND t.plaid_transaction_id IS NULL
+       AND (t.is_scheduled = 0 OR t.is_scheduled IS NULL)
+       AND t.voided_at IS NULL
+       AND t.stale_notified_at IS NULL
+     ORDER BY t.manually_marked_present_at ASC`,
+    [userId, days]
+  );
+  const created = [];
+  for (const row of stale) {
+    const amountStr = `$${Number(row.amount).toFixed(2)}`;
+    const dateStr = row.date instanceof Date
+      ? row.date.toISOString().slice(0, 10)
+      : String(row.date).slice(0, 10);
+    const n = await insertNotification(userId, {
+      type: "marked_present_stale",
+      icon: "AlertCircle", color: "amber",
+      title: `Credit of ${amountStr} for ${row.merchant} still pending`,
+      body: `Credit of ${amountStr} for ${row.merchant} from ${dateStr} still pending Plaid confirmation after ${days} days. Delete the row or un-mark it if Plaid isn't delivering.`,
+    });
+    if (n) {
+      // Stamp the row so we don't notify again tomorrow. Dedup within
+      // insertNotification is same-day only — stale_notified_at is the
+      // lifetime guard.
+      try {
+        await query(
+          "UPDATE transactions SET stale_notified_at = NOW() WHERE id = ? AND user_id = ?",
+          [row.id, userId]
+        );
+      } catch { /* best-effort — a missed stamp means one extra tomorrow */ }
+      created.push(n);
+    }
+  }
+  // Push fanout — same per-type per-day dedup pattern as
+  // generateNotifications. Only fires when the user has push enabled.
+  if (created.length > 0 && prefs.notification_push) {
+    const pushedTypes = await typesPushedToday(userId);
+    if (!pushedTypes.has("marked_present_stale")) {
+      const winner = pickTopPush(created);
+      if (winner) {
+        try {
+          const ok = await sendPush(userId, {
+            title: winner.title,
+            body: winner.body,
+            url: "/transactions",
+          });
+          if (ok) await stampPushed(winner.id);
+        } catch { /* silent */ }
+      }
+    }
+  }
+  return created;
+}
+
+/**
  * Inline notification hook — called from sync.js right after a Plaid
  * transaction is inserted. Checks whether this ONE transaction should
  * trigger an immediate large-txn or income alert per the user's prefs.

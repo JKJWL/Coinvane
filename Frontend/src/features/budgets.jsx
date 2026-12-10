@@ -56,7 +56,7 @@ import { useAuth } from "../hooks/useAuth.js";
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import {
-  fmt, fmtShort, fmtPeriodLabel, fmtCadence, getBudgetPeriods, todayLocal,
+  fmt, fmtShort, fmtPeriodLabel, fmtCadence, getBudgetPeriods, todayLocal, parseLocalDate, isoDateLocal,
 } from "../utils/format.js";
 import { CAT_ICONS, CAT_COLORS } from "../constants/categories.js";
 import { AnimatedNumber, ProgressBar } from "../components/primitives.jsx";
@@ -306,7 +306,7 @@ function BudgetHistoryDropdown({ theme, darkMode, history, open, onOpen, onClose
   }, [open, onClose]);
 
   const fmtRange = (s, e) => {
-    const d1 = new Date(s), d2 = new Date(e);
+    const d1 = parseLocalDate(s) ?? new Date(s), d2 = parseLocalDate(e) ?? new Date(e);
     const sameYear = d1.getFullYear() === d2.getFullYear();
     const opt = (full) => ({ month: "short", day: "numeric", year: full ? "numeric" : undefined });
     return `${d1.toLocaleDateString(undefined, opt(false))} – ${d2.toLocaleDateString(undefined, opt(!sameYear))}`;
@@ -693,7 +693,7 @@ function BudgetsTab({ theme, darkMode, toast }) {
       period: b.period || "monthly",
       periodDays: b.period_days || 30,
       periodStart: b.period_start
-        ? new Date(b.period_start).toISOString().slice(0, 10)
+        ? isoDateLocal(parseLocalDate(b.period_start) ?? new Date(b.period_start))
         : todayLocal(),
     });
     setShowAdd(true);

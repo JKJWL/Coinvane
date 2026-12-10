@@ -229,6 +229,7 @@ export default async function (app) {
       `SELECT date, SUM(amount) AS delta
        FROM transactions
        WHERE user_id = ? AND date >= ?
+         AND date <= CURDATE()
          AND voided_at IS NULL
          AND (is_scheduled = 0 OR is_scheduled IS NULL)
        GROUP BY date ORDER BY date ASC`,

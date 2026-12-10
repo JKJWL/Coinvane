@@ -675,6 +675,36 @@ const SCHEMA = [
   // you'd rather not budget from.
   `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS exclude_from_budget_income BOOLEAN DEFAULT FALSE`,
 
+  // Mark Present on a scheduled row credits the account balance and
+  // stamps this timestamp. For Plaid-linked accounts, the user's credit
+  // is layered ON TOP of whatever Plaid reports — syncAccounts in
+  // sync.js re-applies these sums after accountsGet overwrites the
+  // balance so the credit stays sticky until Plaid actually delivers
+  // the matching real transaction. tryAdoptManual then adopts the row
+  // (clearing nothing — flag stays so the frontend can show a green
+  // checkmark distinguishing "arrived and marked-present" from "plain
+  // Plaid arrival"). Cleared on re-schedule (PATCH 0→1) and on DELETE.
+  `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS manually_marked_present_at TIMESTAMP NULL`,
+
+  // Stamped once by the daily cron the first time a marked-present row
+  // crosses the user's notify_marked_present_stale_days threshold. Once
+  // stamped, that row never notifies again (no daily nag). Cleared when
+  // the row's "stale" state goes away: Plaid finally adopts the row
+  // (tryAdoptManual), user un-marks it (PATCH /:id/scheduled 0→1), or
+  // the row is deleted. Decoupled from manually_marked_present_at so
+  // we can track "notified but still pending" separately from "marked
+  // present" itself.
+  `ALTER TABLE transactions ADD COLUMN IF NOT EXISTS stale_notified_at TIMESTAMP NULL`,
+
+  // Stale-marked-present notification controls (per-user).
+  //   notify_marked_present_stale       — toggle (default on)
+  //   notify_marked_present_stale_days  — 15/30/60/90 — how long a
+  //     marked-present row can sit un-adopted before the user wants
+  //     to hear about it. Default 60 (sits above typical Plaid delivery
+  //     delay but below the "I totally forgot" threshold).
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_marked_present_stale BOOLEAN DEFAULT TRUE`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_marked_present_stale_days INT DEFAULT 60`,
+
   // Loan-record ⇄ payment-source account link. When set, /loans/:id/pay
   // also posts an outflow transaction on the referenced account so the
   // payment shows up on cashflow / budgets automatically.

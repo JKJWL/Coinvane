@@ -1973,6 +1973,8 @@ function SettingsPanel({ user, onUpdate, theme, darkMode, onToggleDark }) {
     notify_cashflow_min:     Number(u.notify_cashflow_min ?? 0),
     notify_budget_usage_enabled: !!u.notify_budget_usage_enabled,
     notify_budget_usage_pct: Number(u.notify_budget_usage_pct ?? 90),
+    notify_marked_present_stale:      u.notify_marked_present_stale !== false,
+    notify_marked_present_stale_days: Number(u.notify_marked_present_stale_days ?? 60),
     // push_frequency is always "instant" now — kept in the payload for
     // back-compat but the cadence selector was removed since batching a
     // lock-screen alert defeats its purpose.
@@ -2359,6 +2361,36 @@ function SettingsPanel({ user, onUpdate, theme, darkMode, onToggleDark }) {
               <input type="text" inputMode="numeric" pattern="[0-9]*"
                 className={numCls} value={form.notify_budget_usage_pct}
                 onChange={e => setForm({ ...form, notify_budget_usage_pct: e.target.value.replace(/\D/g, "").slice(0, 3) || 90 })} />
+            </div>
+          </NotifRow>
+
+          {/* Stale marked-present credit reminder. Fires once per row
+              after N days of sitting un-adopted by Plaid, so the user
+              knows a credit they applied may never land naturally.
+              User picks N from a fixed set (15/30/60/90) — backend
+              validates against the same set to prevent poisoning. */}
+          <NotifRow
+            theme={theme} darkMode={darkMode} emailOn={emailOn}
+            label="Stale marked-present credits"
+            hint="One reminder per transaction when a Mark-Present credit has gone this many days without Plaid confirming the matching real transaction. Suggests deleting the row or un-marking it."
+            checked={form.notify_marked_present_stale}
+            onToggle={v => setForm({ ...form, notify_marked_present_stale: v })}>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className={`text-xs ${theme.textSubtle}`}>Wait</span>
+              <div className={`flex items-center gap-1 p-0.5 rounded-full ${darkMode ? "bg-slate-800" : "bg-slate-100"}`}>
+                {[15, 30, 60, 90].map(d => {
+                  const active = Number(form.notify_marked_present_stale_days) === d;
+                  return (
+                    <button type="button" key={d}
+                      onClick={() => setForm({ ...form, notify_marked_present_stale_days: d })}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                        active ? "bg-violet-500 text-white" : theme.textMuted
+                      }`}>
+                      {d}d
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </NotifRow>
 

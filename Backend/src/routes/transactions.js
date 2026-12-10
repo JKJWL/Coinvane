@@ -65,6 +65,30 @@ async function adjustManualAccountBalance(userId, accountId, delta) {
   );
 }
 
+// ⚠ Sibling of adjustManualAccountBalance that INTENTIONALLY does NOT
+// skip Plaid-linked accounts. ONLY call from the Mark Present path
+// (PATCH /:id/scheduled). The credit we apply to a Plaid account is
+// normally overwritten on the next syncAccounts run (accountsGet
+// replaces balance with Plaid's number) — sync.js re-applies the
+// pending marked-present deltas after that overwrite to keep the
+// credit sticky until Plaid's real transaction is delivered + adopted
+// via tryAdoptManual. Do NOT wire this helper to the normal
+// create/edit/delete paths — it would race with Plaid's authoritative
+// balance and silently drift the account.
+async function adjustAccountBalanceAllowPlaid(userId, accountId, delta) {
+  if (!accountId || !delta) return;
+  const acc = await queryOne(
+    "SELECT id, plaid_item_id, type FROM accounts WHERE id = ? AND user_id = ?",
+    [accountId, userId]
+  );
+  if (!acc) return;
+  const applied = acc.type === "loan" ? -Number(delta) : Number(delta);
+  await query(
+    "UPDATE accounts SET balance = balance + ? WHERE id = ?",
+    [applied, accountId]
+  );
+}
+
 export default async function (app) {
   app.addHook("preHandler", app.authenticate);
   app.addHook("preHandler", makeWriteGuard("transaction"));
@@ -151,6 +175,8 @@ export default async function (app) {
               t.recurring_days AS recurringDays,
               t.recurring_parent_id AS recurringParentId,
               t.paystub_json AS paystubJson,
+              t.manually_marked_present_at AS manuallyMarkedPresentAt,
+              t.plaid_transaction_id AS plaidTransactionId,
               a.name AS accountName, a.id AS accountId, a.plaid_item_id AS plaidItemId,
               mr.display_name AS merchantDisplayName
        FROM transactions t
@@ -383,15 +409,59 @@ export default async function (app) {
     if (typeof is_scheduled !== "boolean") {
       return reply.code(400).send({ error: "is_scheduled boolean required" });
     }
-    const owned = await queryOne(
-      "SELECT id FROM transactions WHERE id = ? AND user_id = ?",
+    const existing = await queryOne(
+      `SELECT id, account_id, amount, is_scheduled
+       FROM transactions WHERE id = ? AND user_id = ?`,
       [req.params.id, req.contextUserId]
     );
-    if (!owned) return reply.code(404).send({ error: "not found" });
+    if (!existing) return reply.code(404).send({ error: "not found" });
+    const wasScheduled = !!existing.is_scheduled;
+    const willBeScheduled = !!is_scheduled;
     await query(
       "UPDATE transactions SET is_scheduled = ? WHERE id = ? AND user_id = ?",
-      [is_scheduled ? 1 : 0, req.params.id, req.contextUserId]
+      [willBeScheduled ? 1 : 0, req.params.id, req.contextUserId]
     );
+    // Balance side-effect mirrors POST (create as real) and DELETE
+    // (remove real). Without this, "Mark Present" on a scheduled $690
+    // income left the account balance unchanged — but the netWorth
+    // walk now included the row in its totalDelta, back-computing a
+    // start that was $690 LOWER than the real current. Chart appeared
+    // to drop by the income amount instead of rise.
+    //
+    // 1→0 (adopt-manual): credit the account the amount (positive
+    //                     income increases balance, negative expense
+    //                     decreases). Stamps manually_marked_present_at.
+    //                     Uses the Plaid-allowed helper so Plaid-linked
+    //                     accounts also get the credit — sync.js re-
+    //                     applies it after each accountsGet overwrite
+    //                     until tryAdoptManual eventually matches a
+    //                     real Plaid transaction and clears nothing
+    //                     (flag stays so the frontend can differentiate
+    //                     green-adopted vs red-pending).
+    // 0→1 (re-schedule):  reverse — a previously-real row is now a
+    //                     placeholder, so pull the amount back out and
+    //                     clear the stamp.
+    // Loan-type accounts flip the sign inside the helper.
+    if (wasScheduled && !willBeScheduled) {
+      await adjustAccountBalanceAllowPlaid(req.contextUserId, existing.account_id, Number(existing.amount));
+      await query(
+        "UPDATE transactions SET manually_marked_present_at = NOW() WHERE id = ? AND user_id = ?",
+        [req.params.id, req.contextUserId]
+      );
+    } else if (!wasScheduled && willBeScheduled) {
+      await adjustAccountBalanceAllowPlaid(req.contextUserId, existing.account_id, -Number(existing.amount));
+      // Clear both the mark-present stamp AND any stale notification
+      // bookkeeping. If the user un-marks after a stale notification
+      // fired, a future re-mark should start a fresh clock — otherwise
+      // the row would be eligible for an immediate re-notification.
+      await query(
+        `UPDATE transactions
+         SET manually_marked_present_at = NULL,
+             stale_notified_at = NULL
+         WHERE id = ? AND user_id = ?`,
+        [req.params.id, req.contextUserId]
+      );
+    }
     return { ok: true };
   });
 
@@ -874,7 +944,8 @@ export default async function (app) {
     // paycheck would fictitiously debit the account.
     const existing = await queryOne(
       `SELECT id, account_id, amount, is_scheduled, attachment_path,
-              recurring_kind, recurring_parent_id
+              recurring_kind, recurring_parent_id,
+              plaid_transaction_id, manually_marked_present_at
        FROM transactions WHERE id = ? AND user_id = ?`,
       [req.params.id, req.contextUserId]
     );
@@ -958,7 +1029,21 @@ export default async function (app) {
     }
     await query("DELETE FROM transactions WHERE id = ? AND user_id = ?",
       [req.params.id, req.contextUserId]);
-    if (!existing.is_scheduled) {
+    // Balance reversal. Three cases:
+    //   (a) marked-present + not yet Plaid-adopted — credit was applied
+    //       via the Plaid-allowed helper; reverse via same so Plaid
+    //       accounts un-credit too. sync.js's sticky step will see no
+    //       pending row and leave Plaid's balance alone.
+    //   (b) regular non-scheduled row — reverse via the manual helper
+    //       (Plaid accounts skipped — Plaid owns their balance).
+    //   (c) scheduled row — never touched balance, no reversal needed.
+    const wasMarkedPresent =
+      !existing.is_scheduled
+      && existing.manually_marked_present_at
+      && !existing.plaid_transaction_id;
+    if (wasMarkedPresent) {
+      await adjustAccountBalanceAllowPlaid(req.contextUserId, existing.account_id, -Number(existing.amount));
+    } else if (!existing.is_scheduled) {
       await adjustManualAccountBalance(req.contextUserId, existing.account_id, -Number(existing.amount));
     }
     // Best-effort file cleanup — a broken file left on disk isn't fatal

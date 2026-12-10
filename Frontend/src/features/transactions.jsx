@@ -52,7 +52,7 @@ import {
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import { useToast, ConfirmDialog } from "../components/overlays.jsx";
-import { fmt, todayLocal } from "../utils/format.js";
+import { fmt, todayLocal, parseLocalDate } from "../utils/format.js";
 import { CAT_ICONS, CAT_COLORS } from "../constants/categories.js";
 import { Toggle } from "../components/primitives.jsx";
 import { Sheet } from "../components/Sheet.jsx";
@@ -451,7 +451,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
 
   const fmtGroupDate = (d) => {
     if (!d || d === "—") return "Undated";
-    const dt = new Date(d);
+    const dt = parseLocalDate(d) ?? new Date(d);
     if (isNaN(dt)) return d;
     const today = new Date();   today.setHours(0,0,0,0);
     const yest = new Date(today); yest.setDate(today.getDate() - 1);
@@ -889,6 +889,19 @@ function TransactionsTab({ theme, darkMode, toast }) {
                         </div>
                         <div className="flex items-center gap-1.5 flex-shrink-0">
                           <ReceiptMarker hasAttachment={t.hasAttachment} />
+                          {/* Mark-Present state marker. Red = user flipped
+                              is_scheduled 1→0 but Plaid hasn't adopted
+                              yet (pending confirmation). Green = Plaid
+                              has since adopted + stamped its id. Plain
+                              Plaid arrivals and ordinary manual rows
+                              show nothing. */}
+                          {t.manuallyMarkedPresentAt ? (
+                            <Check
+                              className={`w-4 h-4 ${t.plaidTransactionId ? "text-emerald-500" : "text-rose-500"}`}
+                              title={t.plaidTransactionId
+                                ? "Marked present and confirmed by Plaid"
+                                : "Marked present — pending Plaid confirmation"} />
+                          ) : null}
                           <div className="text-right">
                             <div className={`font-semibold text-sm private-amount ${
                               t.isTransfer ? "text-sky-500" : Number(t.amount) >= 0 ? "text-emerald-500" : ""
@@ -1109,6 +1122,22 @@ function TransactionsTab({ theme, darkMode, toast }) {
                   <div className="text-xl font-semibold">{detail.merchant}</div>
                   <PendingPill pending={detail.pending} darkMode={darkMode} />
                   <TransferPill isTransfer={detail.isTransfer} darkMode={darkMode} />
+                  {/* Mark-Present state marker. Same red-vs-green logic
+                      as the register row — red until Plaid adopts, then
+                      green so the user can see confirmation at a glance. */}
+                  {detail.manuallyMarkedPresentAt ? (
+                    <span className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                      detail.plaidTransactionId
+                        ? (darkMode ? "bg-emerald-500/15 text-emerald-400" : "bg-emerald-50 text-emerald-600")
+                        : (darkMode ? "bg-rose-500/15 text-rose-400" : "bg-rose-50 text-rose-600")
+                    }`}
+                      title={detail.plaidTransactionId
+                        ? "Marked present and confirmed by Plaid"
+                        : "Marked present — pending Plaid confirmation"}>
+                      <Check className="w-3 h-3" />
+                      {detail.plaidTransactionId ? "Confirmed" : "Pending Plaid"}
+                    </span>
+                  ) : null}
                   <ScheduledPill isScheduled={detail.isScheduled} darkMode={darkMode} />
                   <AutomationErrorPill hasError={detail.hasAutomationError} darkMode={darkMode} />
                 </div>
@@ -1138,7 +1167,48 @@ function TransactionsTab({ theme, darkMode, toast }) {
                 )}
               </div>
               <div className={`${darkMode ? "bg-slate-800/50" : "bg-slate-50"} rounded-2xl divide-y ${theme.divide}`}>
-                <DetailRow label="Date"     value={detail.date} theme={theme} />
+                {(detail.isScheduled || !detail.plaidTransactionId) ? (
+                  <div className={`w-full px-4 py-3 flex items-center justify-between gap-3`}>
+                    <span className={`text-sm ${theme.textSubtle}`}>Date</span>
+                    <div className="flex items-center gap-2">
+                      <button type="button"
+                        onClick={async () => {
+                          const newDate = todayLocal();
+                          if (newDate === detail.date) return;
+                          try {
+                            await api.updateTransaction(detail.id, { date: newDate });
+                            setDetail({ ...detail, date: newDate });
+                            refreshTxnMutation();
+                            toast?.("Date set to today", "success");
+                          } catch (err) {
+                            toast?.("Failed: " + (err.message || ""), "error");
+                          }
+                        }}
+                        className={`text-[10px] font-medium ${theme.textSubtle} hover:text-violet-500`}>
+                        today?
+                      </button>
+                      <input
+                        type="date"
+                        value={detail.date || ""}
+                        onChange={async (e) => {
+                          const newDate = e.target.value;
+                          if (!newDate || newDate === detail.date) return;
+                          try {
+                            await api.updateTransaction(detail.id, { date: newDate });
+                            setDetail({ ...detail, date: newDate });
+                            refreshTxnMutation();
+                            toast?.("Date updated", "success");
+                          } catch (err) {
+                            toast?.("Failed: " + (err.message || ""), "error");
+                          }
+                        }}
+                        className={`text-sm font-medium bg-transparent outline-none ${theme.text}`}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <DetailRow label="Date"     value={detail.date} theme={theme} />
+                )}
                 {/* Category row tappable to change */}
                 <button type="button" onClick={() => setCatEdit({ stage: "pick" })}
                   className={`w-full flex items-center justify-between px-4 py-3 ${theme.hover} transition-colors`}>
@@ -1185,7 +1255,7 @@ function TransactionsTab({ theme, darkMode, toast }) {
                   } catch (e) { toast?.("Failed: " + (e.message || ""), "error"); }
                 }}
                 className={`w-full text-xs font-medium ${theme.textSubtle} hover:text-violet-500 py-2`}>
-                Rename "{detail.merchant}" everywhere…
+                rename
               </button>
 
               {/* Paystub detail — only offered on positive-amount rows.

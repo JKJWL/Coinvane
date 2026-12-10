@@ -67,6 +67,41 @@ export function isoDateLocal(d) {
   return `${y}-${m}-${day}`;
 }
 
+// Parse a "YYYY-MM-DD" string as LOCAL midnight — NOT UTC.
+//
+// Why this exists: `new Date("2026-12-08")` parses as UTC midnight. In
+// a negative-UTC timezone (America), that Date represents late evening
+// of Dec 7 in local time, so any downstream formatter (relative time,
+// day-name, etc.) reads it as "Dec 7" or "Yesterday". The row was
+// actually stored as "2026-12-08" and should display as Dec 8.
+//
+// Pass raw date strings from the API (plain "YYYY-MM-DD", or ISO with
+// time stripped) through this before handing to Date math / display.
+// Returns null on anything unparseable so call sites can fall back to
+// the original `new Date(x)` behavior for non-date-string inputs
+// (Date instances, timestamps, ISO with real time component, etc.).
+//
+// Mirrors backend `budget-utils.js::parseLocalDate` + `bill-utils.js
+// ::parseLocalDate` which exist for the same reason.
+export function parseLocalDate(s) {
+  if (!s) return null;
+  // Accept a Date object directly (idempotent — frequent in paths
+  // that mix raw strings with pre-parsed values).
+  if (s instanceof Date) return s;
+  const str = String(s);
+  // Only treat leading YYYY-MM-DD as local; anything with an explicit
+  // time component (e.g. "2026-12-08T14:30:00Z") is a real instant and
+  // should keep normal Date semantics.
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s]|$)/.exec(str);
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (!y || !mo || !d) return null;
+  // If the input has a time component, let the normal Date parser handle
+  // it — we only rewrite date-only strings to local midnight.
+  if (str.length > 10 && /[T\s]/.test(str[10])) return null;
+  return new Date(y, mo - 1, d);
+}
+
 export function kpiRangeToDates(range) {
   if (!range || range === "all") return {};
   const now = new Date();

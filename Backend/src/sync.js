@@ -58,6 +58,56 @@ export async function syncAccounts(userId, itemId, accessToken, institutionName)
        balance, a.balances.limit || null, institutionName || null]
     );
   }
+  // ── Re-apply pending marked-present adjustments ────────────────────
+  // accountsGet above overwrites the balance with Plaid's number. Any
+  // credit the user applied via Mark Present on a Plaid-linked row
+  // would be wiped. Re-sum un-adopted marked-present deltas per
+  // account and re-apply, so the credit stays visible until Plaid
+  // actually delivers the matching real transaction (which
+  // tryAdoptManual below will match and stamp the row's
+  // plaid_transaction_id — the filter below excludes those so they
+  // don't double-credit after adoption).
+  await reapplyMarkedPresentDeltas(userId, itemId);
+}
+
+// Called from syncAccounts above. Groups un-adopted marked-present
+// rows by account_id, sums their amounts, and credits each account.
+// Loan accounts flip sign per the mirrored logic in
+// adjustAccountBalanceAllowPlaid (routes/transactions.js).
+//
+// A row counts as "pending" when:
+//   is_scheduled = 0                 (user already marked present)
+//   plaid_transaction_id IS NULL     (Plaid hasn't adopted it yet)
+//   manually_marked_present_at NN    (actual mark-present origin, not
+//                                     a one-off manual row)
+async function reapplyMarkedPresentDeltas(userId, itemId) {
+  const pending = await query(
+    `SELECT t.account_id,
+            SUM(t.amount) AS pending_sum
+     FROM transactions t
+     JOIN accounts a ON a.id = t.account_id
+     WHERE t.user_id = ?
+       AND a.plaid_item_id = ?
+       AND t.is_scheduled = 0
+       AND t.plaid_transaction_id IS NULL
+       AND t.manually_marked_present_at IS NOT NULL
+       AND t.voided_at IS NULL
+     GROUP BY t.account_id`,
+    [userId, itemId]
+  );
+  for (const row of pending) {
+    const acc = await queryOne(
+      "SELECT type FROM accounts WHERE id = ?", [row.account_id]
+    );
+    if (!acc) continue;
+    const applied = acc.type === "loan"
+      ? -Number(row.pending_sum)
+      : Number(row.pending_sum);
+    await query(
+      "UPDATE accounts SET balance = balance + ? WHERE id = ?",
+      [applied, row.account_id]
+    );
+  }
 }
 
 export async function syncTransactions(userId, itemId, accessToken) {
@@ -461,28 +511,55 @@ async function tryAdoptManual(
   userId, accountId, signedAmount, incomingDate,
   plaidTxnId, merchant, category, pending, isTransfer
 ) {
-  const AMOUNT_EPS = 0.02;   // dollars
-  const DAY_WINDOW = 3;      // days
+  // Tolerances. Rows that were "Mark Present"-ed by the user
+  // (manually_marked_present_at NN) use the looser set:
+  //   - amount: max($5, 5% of amount) — handles paycheck variance
+  //     (401k %, tax withholding tweaks, bonus weeks)
+  //   - date:   ±7 days — handles slow bank reporting, holidays
+  // Ordinary manual rows (no mark-present origin) keep the strict
+  // $0.02 / ±3 day thresholds so a user-typed one-off doesn't
+  // accidentally adopt a lookalike Plaid arrival.
+  const STRICT_AMOUNT_EPS = 0.02;
+  const STRICT_DAY_WINDOW = 3;
+  const LOOSE_FLAT_AMOUNT_EPS = 5;
+  const LOOSE_PERCENT_AMOUNT = 0.05;
+  const LOOSE_DAY_WINDOW = 7;
   const signClause = signedAmount >= 0 ? "amount >= 0" : "amount < 0";
   const merchantLower = String(merchant || "").toLowerCase();
+  // Pull candidates using the widest window — JS side applies the
+  // per-row tolerance based on whether the row was marked present.
   const rows = await query(
-    `SELECT id, date, merchant, category
+    `SELECT id, date, merchant, category, amount, manually_marked_present_at
      FROM transactions
      WHERE user_id = ? AND account_id = ?
        AND plaid_transaction_id IS NULL
        AND (is_scheduled = 0 OR is_scheduled IS NULL)
        AND ${signClause}
-       AND ABS(amount - ?) <= ?
        AND date BETWEEN DATE_SUB(?, INTERVAL ? DAY)
                     AND DATE_ADD(?, INTERVAL ? DAY)
      ORDER BY ABS(DATEDIFF(date, ?)) ASC, id ASC`,
-    [userId, accountId, signedAmount, AMOUNT_EPS,
-     incomingDate, DAY_WINDOW, incomingDate, DAY_WINDOW, incomingDate]
+    [userId, accountId,
+     incomingDate, LOOSE_DAY_WINDOW, incomingDate, LOOSE_DAY_WINDOW, incomingDate]
   );
   // Merchant matching in JS — SQL LIKE with two-way substring is awkward
   // to portable-write and the row-count from the amount+date filter is
   // small so this is cheap.
   const match = rows.find(r => {
+    const isMarkedPresent = !!r.manually_marked_present_at;
+    // Per-row tolerance gate first.
+    const amtDelta = Math.abs(Number(r.amount) - signedAmount);
+    const amountEps = isMarkedPresent
+      ? Math.max(LOOSE_FLAT_AMOUNT_EPS, Math.abs(signedAmount) * LOOSE_PERCENT_AMOUNT)
+      : STRICT_AMOUNT_EPS;
+    if (amtDelta > amountEps) return false;
+    // Date gate — same deal, strict rows get a tighter window post-SQL.
+    if (!isMarkedPresent) {
+      const rowDateMs = (r.date instanceof Date ? r.date : new Date(r.date)).getTime();
+      const incDateMs = new Date(incomingDate).getTime();
+      const dayDelta = Math.abs(rowDateMs - incDateMs) / 86400000;
+      if (dayDelta > STRICT_DAY_WINDOW) return false;
+    }
+    // Merchant match: equal, or two-way substring (case-insensitive).
     const rm = String(r.merchant || "").toLowerCase();
     if (!rm && !merchantLower) return true;
     if (!rm || !merchantLower) return false;
@@ -496,11 +573,25 @@ async function tryAdoptManual(
   // user-editable field (note, category if the user re-categorized,
   // check_number, flag, cleared_at, reconciliation link, attachment,
   // splits, recurring metadata).
+  //
+  // manually_marked_present_at STAYS set — the frontend uses
+  // (manually_marked_present_at NN) + (plaid_transaction_id NN) to
+  // render a GREEN checkmark distinguishing "Mark Present → Plaid
+  // confirmed" from "plain Plaid arrival". The sticky sync step
+  // excludes rows with plaid_transaction_id anyway, so leaving the
+  // stamp doesn't double-credit.
+  //
+  // stale_notified_at is cleared — the row is no longer stale (Plaid
+  // just caught up). If the row DIDN'T previously get a stale notif,
+  // this is a no-op write; if it did, clearing it means a future re-
+  // mark would get a fresh notification clock, not an immediately-
+  // stamped one.
   await query(
     `UPDATE transactions SET
        plaid_transaction_id = ?,
        pending = ?,
-       is_transfer = GREATEST(is_transfer, ?)
+       is_transfer = GREATEST(is_transfer, ?),
+       stale_notified_at = NULL
      WHERE id = ? AND user_id = ?`,
     [plaidTxnId, pending, isTransfer, match.id, userId]
   );

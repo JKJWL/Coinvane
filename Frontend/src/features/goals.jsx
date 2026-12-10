@@ -18,7 +18,7 @@ import {
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
 import { useToast, ConfirmDialog } from "../components/overlays.jsx";
-import { fmt } from "../utils/format.js";
+import { fmt, parseLocalDate } from "../utils/format.js";
 import { Sheet } from "../components/Sheet.jsx";
 import { ProgressBar } from "../components/primitives.jsx";
 // LoansSection is rendered inside the Goals tab (below the goals list).
@@ -178,7 +178,7 @@ function GoalsTab({ theme, darkMode, toast }) {
                 </span>
                 {g.deadline && (
                   <span className={`text-xs ${theme.textSubtle} flex items-center gap-1`}>
-                    <Calendar className="w-3 h-3" /> {new Date(g.deadline).toLocaleDateString()}
+                    <Calendar className="w-3 h-3" /> {(parseLocalDate(g.deadline) ?? new Date(g.deadline)).toLocaleDateString()}
                   </span>
                 )}
               </div>

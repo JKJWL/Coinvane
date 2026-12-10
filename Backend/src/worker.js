@@ -5,7 +5,7 @@ import { fullSyncItem, syncTransactions, syncHoldings, ensureRecurringOccurrence
 import { decrypt } from "./crypto.js";
 import { query, queryOne, pool } from "./db.js";
 import { sendMail } from "./mailer.js";
-import { generateNotifications } from "./notification-engine.js";
+import { generateNotifications, notifyStaleMarkedPresent } from "./notification-engine.js";
 import { refreshUserBillCycles } from "./bill-utils.js";
 import { refreshAllAssetsForUser } from "./routes/assets.js";
 import { syncQueue } from "./queue.js";
@@ -131,6 +131,12 @@ new Worker("sync", async (job) => {
     for (const u of users) {
       try { await generateNotifications(u.id); }
       catch (e) { console.error(`notifications failed for user ${u.id}:`, e.message); }
+      // Stale marked-present credits — fires one in-app + push per row
+      // once per row-lifetime, past the user's chosen day threshold.
+      // Silent-fail so a notification hiccup doesn't block the rest
+      // of the batch.
+      try { await notifyStaleMarkedPresent(u.id); }
+      catch (e) { console.error(`stale marked-present notif failed for user ${u.id}:`, e.message); }
       // Same 8 AM cron drives per-user daily automation checks so
       // low-balance / scheduled-miss / CC-utilization rules run once
       // a day regardless of sync cadence. Empty context; the alert

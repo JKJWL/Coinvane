@@ -10,6 +10,7 @@ import { motion } from "framer-motion";
 import { X, Pin } from "lucide-react";
 import { useData } from "../context/DateContext.jsx";
 import { api } from "../api/client.js";
+import { parseLocalDate } from "../utils/format.js";
 
 // ─── Notes Tab ────────────────────────────────────────────────────────────────
 const NOTE_LIGHT = { amber:"bg-amber-50 border-amber-200", sky:"bg-sky-50 border-sky-200", emerald:"bg-emerald-50 border-emerald-200", violet:"bg-violet-50 border-violet-200", rose:"bg-rose-50 border-rose-200" };
@@ -60,7 +61,7 @@ function NotesTab({ theme, darkMode, toast }) {
               </div>
               {n.title && <div className="font-semibold text-sm mb-1">{n.title}</div>}
               <div className={`text-sm ${theme.textMuted} whitespace-pre-wrap line-clamp-4`}>{n.content}</div>
-              {n.date && <div className={`text-xs ${theme.textSubtle} mt-2`}>{new Date(n.date).toLocaleDateString()}</div>}
+              {n.date && <div className={`text-xs ${theme.textSubtle} mt-2`}>{(parseLocalDate(n.date) ?? new Date(n.date)).toLocaleDateString()}</div>}
             </motion.div>
           );
         })}

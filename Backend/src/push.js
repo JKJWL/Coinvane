@@ -55,16 +55,19 @@ export function shouldPushNow(/* freq, weekday, context */) {
  * so unknown types sort to the bottom instead of the top.
  */
 const PUSH_PRIORITY = {
-  large_transaction:  100,  // real money went out unexpectedly
-  cashflow_low:        90,  // projected to go negative soon
-  budget_exceeded:     80,  // past limit right now
-  bill_reminder:       70,  // deadline approaching
-  budget_warning:      60,  // approaching limit
-  budget_usage_high:   55,  // overall budget usage high
-  goal_complete:       40,  // positive milestone
-  goal_milestone:      30,  // progress toward goal
-  income_received:     20,  // positive news, least urgent
-  test_push:           10,  // developer test
+  large_transaction:    100,  // real money went out unexpectedly
+  marked_present_stale:  95,  // a credit the user applied is overdue
+                              //   for Plaid confirmation — may need
+                              //   action before aggregates drift
+  cashflow_low:          90,  // projected to go negative soon
+  budget_exceeded:       80,  // past limit right now
+  bill_reminder:         70,  // deadline approaching
+  budget_warning:        60,  // approaching limit
+  budget_usage_high:     55,  // overall budget usage high
+  goal_complete:         40,  // positive milestone
+  goal_milestone:        30,  // progress toward goal
+  income_received:       20,  // positive news, least urgent
+  test_push:             10,  // developer test
 };
 
 export function pickTopPush(notifications) {

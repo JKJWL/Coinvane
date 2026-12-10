@@ -223,6 +223,11 @@ function userPayload(u) {
     notify_cashflow_min:     Number(u.notify_cashflow_min ?? 0),
     notify_budget_usage_enabled: !!u.notify_budget_usage_enabled,
     notify_budget_usage_pct: Number(u.notify_budget_usage_pct ?? 90),
+    // Stale marked-present credit reminder. Toggle + user-chosen
+    // threshold (one of 15/30/60/90 days). Default 60 to match the
+    // original proposal.
+    notify_marked_present_stale:      u.notify_marked_present_stale === undefined ? true : !!u.notify_marked_present_stale,
+    notify_marked_present_stale_days: Number(u.notify_marked_present_stale_days ?? 60),
     // push_frequency is always "instant" now; the cadence selector was
     // removed since batching a lock-screen alert defeats its purpose.
     // Legacy DB values are ignored on read.
@@ -1096,6 +1101,7 @@ export default async function (app) {
         notify_bill_reminders, notify_bill_days_before,
         notify_cashflow_enabled, notify_cashflow_min,
         notify_budget_usage_enabled, notify_budget_usage_pct,
+        notify_marked_present_stale, notify_marked_present_stale_days,
         push_frequency, biometric_lock_enabled,
         privacy_mode, show_cashflow_forecast, week_start, email_frequency, email_weekday,
         joint_enabled, is_guest_only, include_credit_in_budgets, last_signin_method`;
@@ -1430,6 +1436,8 @@ export default async function (app) {
          notify_cashflow_min = COALESCE(?, notify_cashflow_min),
          notify_budget_usage_enabled = COALESCE(?, notify_budget_usage_enabled),
          notify_budget_usage_pct = COALESCE(?, notify_budget_usage_pct),
+         notify_marked_present_stale = COALESCE(?, notify_marked_present_stale),
+         notify_marked_present_stale_days = COALESCE(?, notify_marked_present_stale_days),
          privacy_mode = COALESCE(?, privacy_mode),
          show_cashflow_forecast = COALESCE(?, show_cashflow_forecast),
          week_start = COALESCE(?, week_start),
@@ -1448,6 +1456,14 @@ export default async function (app) {
         bool(b.notify_bill_reminders),  int(b.notify_bill_days_before, 0, 60),
         bool(b.notify_cashflow_enabled), int(b.notify_cashflow_min, 0, 100_000_000),
         bool(b.notify_budget_usage_enabled), int(b.notify_budget_usage_pct, 1, 200),
+        bool(b.notify_marked_present_stale),
+        // Stale-days is user-picked from {15, 30, 60, 90} via the
+        // settings chip row; coerce anything else to the default 60
+        // so a malformed payload can't poison the cron threshold.
+        (() => {
+          const v = Number(b.notify_marked_present_stale_days);
+          return [15, 30, 60, 90].includes(v) ? v : null;
+        })(),
         bool(b.privacy_mode),           bool(b.show_cashflow_forecast),
         int(b.week_start, 0, 6),
         freq,                           int(b.email_weekday, 0, 6),
