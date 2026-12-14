@@ -28,12 +28,7 @@ about each individually and writes an `.env` matching your choices.
 
 ## Try the live demo
 
-A public read-plus-write demo is hosted at **<https://coinvane.net>**. Everyone
-browsing shares the same instance; data resets at 3 AM ET every day so the
-next visitor sees a lived-in example. Plaid bank sync, email, push
-notifications, and admin actions are disabled on the demo — everything else
-(budgets, transactions, goals, loans, bills, investments, reports, splits,
-receipts) is fully usable.
+A public read-plus-write demo is hosted at **<https://coinvane.net>**.
 
 ![Coinvane dashboard](docs/dashboard.png)
 
